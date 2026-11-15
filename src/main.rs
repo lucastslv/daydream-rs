@@ -2,6 +2,7 @@ pub mod config;
 pub mod content;
 pub mod markdown;
 pub mod render;
+pub mod serve;
 pub mod site;
 
 use std::fs;
@@ -41,6 +42,18 @@ enum Command {
         /// Include draft posts in the output
         #[arg(long)]
         drafts: bool,
+    },
+    /// Serve the site locally with live reload on changes
+    Serve {
+        /// Include draft posts in the output
+        #[arg(long)]
+        drafts: bool,
+        /// Port to listen on
+        #[arg(short, long, default_value_t = 2005)]
+        port: u16,
+        /// Address to bind to
+        #[arg(short, long, default_value = "127.0.0.1")]
+        bind: String,
     },
     /// Create a new markdown post skeleton
     New {
@@ -114,14 +127,10 @@ fn humanize_slug(slug: &str) -> String {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let cfg = config::Config::load(&cli.config)?;
 
     match cli.command.unwrap_or(Command::Build { drafts: false }) {
         Command::Build { drafts } => {
-            let raw_posts = content::load_all_posts(&cfg.content_dir)?;
-            let index = site::build_site_index(raw_posts, drafts);
-            let renderer = render::Renderer::new(&cfg.templates_dir)?;
-            renderer.write_site(&cfg, &index)?;
+            let (cfg, index) = serve::build_site(&cli.config, drafts)?;
 
             println!(
                 "Built {} EN post(s) and {} PT-BR post(s) into '{}'",
@@ -130,7 +139,11 @@ fn main() -> Result<()> {
                 cfg.output_dir.display()
             );
         }
+        Command::Serve { drafts, port, bind } => {
+            serve::run_serve(&cli.config, drafts, &bind, port)?;
+        }
         Command::New { slug, title, lang } => {
+            let cfg = config::Config::load(&cli.config)?;
             let date_str = Local::now().format("%Y-%m-%d").to_string();
             let title = title.unwrap_or_else(|| humanize_slug(&slug));
 

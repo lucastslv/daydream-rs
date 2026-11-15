@@ -23,6 +23,11 @@ cargo install --path .
    daydream build
    ```
    *(Pass `--drafts` to include posts marked with `draft = true`.)*
+4. Serve the site locally with auto-rebuild and LiveReload (defaults to `http://127.0.0.1:2005`):
+   ```bash
+   daydream serve
+   ```
+   *(Supports `--drafts`, `--port <PORT>`, and `--bind <ADDR>`.)*
 
 ## Post Format
 

@@ -39,6 +39,8 @@ title = "Hello World"
 slug = "hello-world"
 date = "2026-11-12"
 summary = "Short description of the post."
+# Optional OpenGraph / social preview image (falls back to first post image, then default_og_image)
+# image = "img/blog/cover.png"
 tags = ["rust", "notes"]
 draft = false
 +++

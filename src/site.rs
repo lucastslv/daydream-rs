@@ -201,6 +201,7 @@ mod tests {
                 slug: slug.to_string(),
                 date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
                 summary: "Summary".to_string(),
+                image: None,
                 tags: vec!["rust".to_string()],
                 draft,
             },

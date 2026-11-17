@@ -46,22 +46,66 @@ impl Renderer {
         let tmpl = self.env.get_template("blog_index.html")?;
         let is_pt = lang == Lang::PtBr;
 
-        let (root_prefix, lang_prefix, language_switch_href, hreflang_en, hreflang_pt) = match lang
-        {
-            Lang::En => ("", "", "pt-br/blog.html", "blog.html", "pt-br/blog.html"),
-            Lang::PtBr => ("../", "", "../blog.html", "../blog.html", "blog.html"),
+        let (
+            root_prefix,
+            lang_prefix,
+            language_switch_href,
+            hreflang_en,
+            hreflang_pt,
+            rel_path,
+            og_description,
+            og_locale,
+        ) = match lang {
+            Lang::En => (
+                "",
+                "",
+                "pt-br/blog.html",
+                "blog.html",
+                "pt-br/blog.html",
+                "blog.html",
+                &cfg.subtitle_en,
+                "en_US",
+            ),
+            Lang::PtBr => (
+                "../",
+                "",
+                "../blog.html",
+                "../blog.html",
+                "blog.html",
+                "pt-br/blog.html",
+                &cfg.subtitle_pt,
+                "pt_BR",
+            ),
         };
 
         let page_title = format!("Blog - {}", cfg.site_title);
+        let og_url = cfg.absolute_url(rel_path);
+        let og_image = cfg
+            .default_og_image
+            .as_deref()
+            .map(|img| cfg.absolute_url(img));
+        let twitter_card = if og_image.is_some() {
+            "summary_large_image"
+        } else {
+            "summary"
+        };
 
         let html = tmpl.render(context! {
             lang_code => lang.code(),
             is_pt => is_pt,
-            page_title => page_title,
+            page_title => &page_title,
             site_title => &cfg.site_title,
+            base_url => &cfg.base_url,
             subtitle_en => &cfg.subtitle_en,
             subtitle_pt => &cfg.subtitle_pt,
             footer_text => &cfg.footer_text,
+            og_type => "website",
+            og_title => &page_title,
+            og_description => og_description,
+            og_url => og_url,
+            og_locale => og_locale,
+            og_image => og_image,
+            twitter_card => twitter_card,
             root_prefix => root_prefix,
             lang_prefix => lang_prefix,
             language_switch_href => language_switch_href,
@@ -77,15 +121,36 @@ impl Renderer {
         let tmpl = self.env.get_template("post.html")?;
         let is_pt = post.lang == Lang::PtBr;
         let page_title = format!("{} - {}", post.meta.title, cfg.site_title);
+        let og_locale = if is_pt { "pt_BR" } else { "en_US" };
+        let og_url = cfg.absolute_url(&post.rel_path);
+        let og_image = post
+            .meta
+            .image
+            .as_deref()
+            .or(cfg.default_og_image.as_deref())
+            .map(|img| cfg.absolute_url(img));
+        let twitter_card = if og_image.is_some() {
+            "summary_large_image"
+        } else {
+            "summary"
+        };
 
         let html = tmpl.render(context! {
             lang_code => post.lang.code(),
             is_pt => is_pt,
-            page_title => page_title,
+            page_title => &page_title,
             site_title => &cfg.site_title,
+            base_url => &cfg.base_url,
             subtitle_en => &cfg.subtitle_en,
             subtitle_pt => &cfg.subtitle_pt,
             footer_text => &cfg.footer_text,
+            og_type => "article",
+            og_title => &post.meta.title,
+            og_description => &post.meta.summary,
+            og_url => og_url,
+            og_locale => og_locale,
+            og_image => og_image,
+            twitter_card => twitter_card,
             root_prefix => &post.root_prefix,
             lang_prefix => &post.lang_prefix,
             language_switch_href => &post.language_switch_href,
@@ -157,6 +222,7 @@ mod tests {
             subtitle_en: "Computer Science Blog".to_string(),
             subtitle_pt: "Blog de Ciência da Computação".to_string(),
             footer_text: "Quod erat demonstrandum.".to_string(),
+            default_og_image: Some("img/default-og.png".to_string()),
             content_dir: PathBuf::from("content"),
             templates_dir: PathBuf::from("templates"),
             output_dir: PathBuf::from("dist"),
@@ -170,6 +236,7 @@ mod tests {
                     slug: "hello-rust".to_string(),
                     date: NaiveDate::from_ymd_opt(2026, 11, 12).unwrap(),
                     summary: "First post in English.".to_string(),
+                    image: None,
                     tags: vec!["rust".to_string()],
                     draft: false,
                 },
@@ -184,6 +251,7 @@ mod tests {
                     slug: "hello-rust".to_string(),
                     date: NaiveDate::from_ymd_opt(2026, 11, 12).unwrap(),
                     summary: "Primeiro post em Português.".to_string(),
+                    image: Some("img/blog/ola-rust.png".to_string()),
                     tags: vec!["rust".to_string()],
                     draft: false,
                 },
@@ -204,6 +272,13 @@ mod tests {
         assert!(en_index_html.contains("Computer Science Blog"));
         assert!(en_index_html.contains(r#"href="blog/hello-rust.html""#));
         assert!(en_index_html.contains(r#"href="pt-br/blog.html""#));
+        assert!(
+            en_index_html
+                .contains(r#"<meta property="og:url" content="https://example.com/blog.html">"#)
+        );
+        assert!(en_index_html.contains(
+            r#"<meta property="og:image" content="https://example.com/img/default-og.png">"#
+        ));
 
         let pt_post_html = renderer.render_post(&cfg, &index.pt_posts[0]).unwrap();
         assert!(pt_post_html.contains("Olá Rust"));
@@ -211,5 +286,15 @@ mod tests {
         assert!(pt_post_html.contains(r#"href="../../style.css""#));
         assert!(pt_post_html.contains(r#"href="../../blog/hello-rust.html""#));
         assert!(pt_post_html.contains(r#"href="../blog.html""#));
+        assert!(pt_post_html.contains(r#"<meta property="og:type" content="article">"#));
+        assert!(pt_post_html.contains(
+            r#"<meta property="og:url" content="https://example.com/pt-br/blog/hello-rust.html">"#
+        ));
+        assert!(pt_post_html.contains(
+            r#"<meta property="og:image" content="https://example.com/img/blog/ola-rust.png">"#
+        ));
+        assert!(
+            pt_post_html.contains(r#"<meta name="twitter:card" content="summary_large_image">"#)
+        );
     }
 }

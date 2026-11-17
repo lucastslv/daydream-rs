@@ -15,6 +15,8 @@ pub struct Config {
     pub subtitle_pt: String,
     #[serde(default = "default_footer_text")]
     pub footer_text: String,
+    #[serde(default)]
+    pub default_og_image: Option<String>,
     #[serde(default = "default_content_dir")]
     pub content_dir: PathBuf,
     #[serde(default = "default_templates_dir")]
@@ -69,6 +71,26 @@ impl Config {
         }
 
         Ok(config)
+    }
+
+    pub fn absolute_url(&self, path: &str) -> String {
+        if path.starts_with("http://") || path.starts_with("https://") {
+            return path.to_string();
+        }
+        let base = self.base_url.trim_end_matches('/');
+        let mut clean_path = path;
+        while let Some(rest) = clean_path
+            .strip_prefix("../")
+            .or_else(|| clean_path.strip_prefix("./"))
+            .or_else(|| clean_path.strip_prefix('/'))
+        {
+            clean_path = rest;
+        }
+        if clean_path.is_empty() {
+            base.to_string()
+        } else {
+            format!("{}/{}", base, clean_path)
+        }
     }
 }
 

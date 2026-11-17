@@ -5,6 +5,8 @@ base_url = "https://example.com"
 subtitle_en = "Personal Website & Blog"
 subtitle_pt = "Site Pessoal & Blog"
 footer_text = "Quod erat demonstrandum."
+# Optional fallback image for OpenGraph / Twitter cards (relative to site root or full https:// URL)
+# default_og_image = "img/og-default.png"
 content_dir = "content"
 templates_dir = "templates"
 output_dir = "."

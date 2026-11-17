@@ -3,6 +3,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 pub struct RenderedMarkdown {
     pub html: String,
     pub reading_time_min: usize,
+    pub first_image: Option<String>,
 }
 
 struct ImageState<'a> {
@@ -44,12 +45,16 @@ pub fn render_markdown(markdown_input: &str, root_prefix: &str) -> RenderedMarkd
     let mut parser = Parser::new_ext(markdown_input, options).peekable();
     let mut events = Vec::new();
     let mut in_image: Option<ImageState> = None;
+    let mut first_image: Option<String> = None;
 
     while let Some(event) = parser.next() {
         if let Some(state) = in_image.as_mut() {
             match event {
                 Event::End(TagEnd::Image) => {
                     let finished = in_image.take().unwrap();
+                    if first_image.is_none() && !finished.dest_url.is_empty() {
+                        first_image = Some(finished.dest_url.clone());
+                    }
                     let resolved_url = resolve_image_url(&finished.dest_url, root_prefix);
 
                     let mut caption_html = String::new();
@@ -130,6 +135,7 @@ pub fn render_markdown(markdown_input: &str, root_prefix: &str) -> RenderedMarkd
     RenderedMarkdown {
         html: html_output,
         reading_time_min,
+        first_image,
     }
 }
 

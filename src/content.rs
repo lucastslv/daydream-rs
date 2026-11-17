@@ -44,6 +44,8 @@ pub struct Frontmatter {
     pub date: NaiveDate,
     pub summary: String,
     #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub draft: bool,
@@ -80,7 +82,7 @@ pub fn parse_post_str(input: &str, lang: Lang, source_path: PathBuf) -> Result<R
     let (fm_str, markdown_body) = split_frontmatter(input)
         .with_context(|| format!("invalid frontmatter in '{}'", source_path.display()))?;
 
-    let meta: Frontmatter = toml::from_str(fm_str).with_context(|| {
+    let mut meta: Frontmatter = toml::from_str(fm_str).with_context(|| {
         format!(
             "failed to parse TOML frontmatter in '{}'",
             source_path.display()
@@ -88,6 +90,9 @@ pub fn parse_post_str(input: &str, lang: Lang, source_path: PathBuf) -> Result<R
     })?;
 
     let rendered = render_markdown(markdown_body, lang.post_root_prefix());
+    if meta.image.is_none() {
+        meta.image = rendered.first_image;
+    }
 
     Ok(RawPost {
         meta,

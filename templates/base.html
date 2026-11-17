@@ -4,6 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ page_title }}</title>
+  <meta name="description" content="{{ og_description }}">
+  <meta property="og:type" content="{{ og_type }}">
+  <meta property="og:site_name" content="{{ site_title }}">
+  <meta property="og:title" content="{{ og_title }}">
+  <meta property="og:description" content="{{ og_description }}">
+  <meta property="og:url" content="{{ og_url | safe }}">
+  <meta property="og:locale" content="{{ og_locale }}">
+  {% if og_image %}
+  <meta property="og:image" content="{{ og_image | safe }}">
+  {% endif %}
+  <meta name="twitter:card" content="{{ twitter_card }}">
+  <meta name="twitter:title" content="{{ og_title }}">
+  <meta name="twitter:description" content="{{ og_description }}">
+  {% if og_image %}
+  <meta name="twitter:image" content="{{ og_image | safe }}">
+  {% endif %}
   <link rel="stylesheet" href="{{ root_prefix | safe }}style.css">
   <link rel="alternate" hreflang="en" href="{{ hreflang_en | safe }}">
   <link rel="alternate" hreflang="pt-BR" href="{{ hreflang_pt | safe }}">

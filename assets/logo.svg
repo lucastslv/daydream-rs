@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Logo floral verde e vermelha inspirada em bordado">
+  <title>Logo Floral Bordada</title>
+  <g transform="translate(7, 27)">
+    <!-- Soft sage-green undersides of leaves (preserves the two-tone embroidered leaf shading) -->
+    <g fill="#6FB27E">
+      <!-- Left leaf underside highlight -->
+      <path d="M 38,192 C 62,174 96,171 130,180 C 162,189 182,222 184,266 C 186,304 176,344 138,382 C 132,388 124,394 118,398 C 132,380 144,356 150,330 C 156,304 154,278 148,256 C 136,210 94,187 38,192 Z"/>
+      <!-- Right leaf underside highlight -->
+      <path d="M 188,364 C 234,324 294,312 358,318 C 400,322 432,314 452,296 C 446,326 418,348 370,354 C 312,362 250,344 188,364 Z"/>
+      <!-- Lower leaf underside highlight -->
+      <path d="M 144,401 C 188,386 236,398 278,412 C 300,419 317,420 328,414 C 316,435 289,442 256,435 C 214,427 178,410 144,401 Z"/>
+    </g>
+
+    <!-- Primary botanical green stem and leaves (single smooth continuous contour) -->
+    <path fill="#236B44" d="M 94,417 C 110,404 126,390 140,374 C 162,347 174,312 172,272 C 170,224 138,186 92,181 C 66,178 44,187 28,200 C 42,172 76,156 112,161 C 158,167 192,212 194,268 C 195,302 184,332 166,355 C 192,334 220,310 240,290 C 247,283 252,278 256,274 C 259,274 262,276 263,279 C 253,296 236,317 212,337 C 252,310 296,298 344,291 C 395,284 438,264 468,232 C 474,262 462,294 440,314 C 414,336 372,334 326,330 C 272,325 224,336 174,376 C 204,376 234,383 262,393 C 292,404 316,412 336,406 C 328,424 304,428 272,421 C 226,411 180,398 138,405 C 122,407 108,413 98,419 C 95,421 92,419 94,417 Z"/>
+
+    <!-- Layered 5-petal crimson red flower blossom -->
+    <g fill="#C62834" transform="translate(269, 274) rotate(11)">
+      <!-- Center front petal -->
+      <path d="M 0,-170 C 35,-140 52,-100 48,-58 C 44,-30 24,-12 0,0 C -24,-12 -44,-30 -48,-58 C -52,-100 -35,-140 0,-170 Z"/>
+      <!-- Left outer embracing petal -->
+      <path d="M -19,-6 C -46,-23 -61,-54 -61,-88 C -61,-120 -66,-156 -84,-192 C -112,-158 -116,-108 -97,-66 C -80,-29 -50,-10 -19,-6 Z"/>
+      <!-- Right outer embracing petal -->
+      <path d="M 19,-6 C 46,-23 61,-54 61,-88 C 61,-120 66,-156 84,-192 C 112,-158 116,-108 97,-66 C 80,-29 50,-10 19,-6 Z"/>
+      <!-- Top-left nested crown petal -->
+      <path d="M -30,-238 C -50,-220 -61,-196 -58,-168 C -56,-156 -53,-146 -49,-137 C -41,-154 -28,-170 -9,-182 C -6,-204 -14,-224 -30,-238 Z"/>
+      <!-- Top-right nested crown petal -->
+      <path d="M 30,-238 C 50,-220 61,-196 58,-168 C 56,-156 53,-146 49,-137 C 41,-154 28,-170 9,-182 C 6,-204 14,-224 30,-238 Z"/>
+    </g>
+  </g>
+</svg>

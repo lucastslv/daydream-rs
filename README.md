@@ -1,6 +1,10 @@
-# Daydream
+<p align="center">
+  <img src="assets/logo.svg" alt="Daydream logo" width="128" />
+</p>
 
-A minimalist static blog generator written in Rust.
+<h1 align="center">Daydream</h1>
+
+<p align="center">A minimalist static blog generator written in Rust.</p>
 
 `daydream-rs` is a small personal tool built to generate the bilingual (`en` and `pt-BR`) blog section of my website ([lucastslv.com](https://lucastslv.com)), keeping its classic static HTML/CSS structure.
 

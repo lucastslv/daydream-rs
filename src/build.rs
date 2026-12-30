@@ -3,13 +3,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 
 use crate::config::Config;
 use crate::content::{self, Lang};
 use crate::render::Renderer;
 use crate::site::{self, SiteIndex};
 
-pub fn build_target(cfg: &Config, drafts: bool) -> Result<SiteIndex> {
+#[derive(Debug, Clone, Serialize)]
+pub struct WriteReport {
+    pub cleaned_output_dir: bool,
+    pub static_files_copied: usize,
+    pub generated_files: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildTargetOutput {
+    pub config: Config,
+    pub index: SiteIndex,
+    pub report: WriteReport,
+}
+
+pub fn build_target_with_report(cfg: &Config, drafts: bool) -> Result<(SiteIndex, WriteReport)> {
     let raw_posts = if cfg.blog_enabled {
         content::load_all_posts(&cfg.content_dir)?
     } else {
@@ -19,8 +34,33 @@ pub fn build_target(cfg: &Config, drafts: bool) -> Result<SiteIndex> {
     let data = content::load_data_dir(&cfg.data_dir)?;
     let index = site::build_site_index_with_pages(raw_posts, raw_pages, drafts)?;
     let renderer = Renderer::new(&cfg.templates_dir)?;
-    write_site(&renderer, cfg, &index, &data)?;
+    let report = write_site(&renderer, cfg, &index, &data)?;
+    Ok((index, report))
+}
+
+pub fn build_target(cfg: &Config, drafts: bool) -> Result<SiteIndex> {
+    let (index, _) = build_target_with_report(cfg, drafts)?;
     Ok(index)
+}
+
+pub fn build_site_targets_with_report(
+    config_path: &Path,
+    variant: Option<&str>,
+    build_all: bool,
+    drafts: bool,
+) -> Result<Vec<BuildTargetOutput>> {
+    let base_cfg = Config::load(config_path)?;
+    let targets = base_cfg.resolve_build_targets(variant, build_all)?;
+    let mut built = Vec::with_capacity(targets.len());
+    for cfg in targets {
+        let (index, report) = build_target_with_report(&cfg, drafts)?;
+        built.push(BuildTargetOutput {
+            config: cfg,
+            index,
+            report,
+        });
+    }
+    Ok(built)
 }
 
 pub fn build_site_targets(
@@ -29,14 +69,8 @@ pub fn build_site_targets(
     build_all: bool,
     drafts: bool,
 ) -> Result<Vec<(Config, SiteIndex)>> {
-    let base_cfg = Config::load(config_path)?;
-    let targets = base_cfg.resolve_build_targets(variant, build_all)?;
-    let mut built = Vec::with_capacity(targets.len());
-    for cfg in targets {
-        let index = build_target(&cfg, drafts)?;
-        built.push((cfg, index));
-    }
-    Ok(built)
+    let built = build_site_targets_with_report(config_path, variant, build_all, drafts)?;
+    Ok(built.into_iter().map(|b| (b.config, b.index)).collect())
 }
 
 pub fn build_site_for_serve(
@@ -55,19 +89,21 @@ pub fn write_site(
     cfg: &Config,
     index: &SiteIndex,
     data: &toml::Table,
-) -> Result<()> {
+) -> Result<WriteReport> {
     validate_output_collisions(cfg, index)?;
 
     let out_dir = &cfg.output_dir;
+    let mut cleaned_output_dir = false;
 
     if out_dir.exists() && is_safe_output_dir_to_clean(cfg) {
         clean_dir_contents(out_dir)?;
+        cleaned_output_dir = true;
     }
 
     fs::create_dir_all(out_dir)
         .with_context(|| format!("failed to create directory '{}'", out_dir.display()))?;
 
-    copy_static_dirs(cfg)?;
+    let static_files_copied = copy_static_dirs(cfg)?;
 
     let session = renderer.session(cfg, data);
     let lang_groups = [
@@ -80,6 +116,8 @@ pub fn write_site(
         ),
     ];
 
+    let mut generated_files = Vec::new();
+
     if cfg.blog_enabled {
         for dir in [out_dir.join("blog"), out_dir.join("pt-br/blog")] {
             fs::create_dir_all(&dir)
@@ -89,10 +127,12 @@ pub fn write_site(
         for &(lang, index_rel, posts, _) in &lang_groups {
             let index_html = session.render_blog_index(lang, posts)?;
             write_html_file(&out_dir.join(index_rel), &index_html)?;
+            generated_files.push(index_rel.to_string());
 
             for post in posts {
                 let html = session.render_post(post)?;
                 write_html_file(&out_dir.join(&post.links.rel_path), &html)?;
+                generated_files.push(post.links.rel_path.clone());
             }
         }
     }
@@ -101,32 +141,46 @@ pub fn write_site(
         for page in pages {
             let html = session.render_page(page, posts)?;
             write_html_file(&out_dir.join(&page.links.rel_path), &html)?;
+            generated_files.push(page.links.rel_path.clone());
         }
     }
 
-    Ok(())
+    generated_files.sort();
+
+    Ok(WriteReport {
+        cleaned_output_dir,
+        static_files_copied,
+        generated_files,
+    })
+}
+
+pub(crate) fn find_blog_page_collisions<'a>(
+    cfg: &Config,
+    index: &'a SiteIndex,
+) -> Vec<&'a crate::site::Page> {
+    if !cfg.blog_enabled {
+        return Vec::new();
+    }
+    let mut reserved: HashSet<&str> = HashSet::from(["blog.html", "pt-br/blog.html"]);
+    for post in index.en_posts.iter().chain(index.pt_posts.iter()) {
+        reserved.insert(&post.links.rel_path);
+    }
+    index
+        .en_pages
+        .iter()
+        .chain(index.pt_pages.iter())
+        .filter(|p| reserved.contains(p.links.rel_path.as_str()))
+        .collect()
 }
 
 fn validate_output_collisions(cfg: &Config, index: &SiteIndex) -> Result<()> {
-    let mut reserved: HashSet<&str> = HashSet::new();
-    if cfg.blog_enabled {
-        reserved.insert("blog.html");
-        reserved.insert("pt-br/blog.html");
-        for post in index.en_posts.iter().chain(index.pt_posts.iter()) {
-            reserved.insert(&post.links.rel_path);
-        }
+    if let Some(page) = find_blog_page_collisions(cfg, index).into_iter().next() {
+        bail!(
+            "output path collision: static page '{}' writes to '{}', which conflicts with generated blog output",
+            page.meta.title,
+            page.links.rel_path
+        );
     }
-
-    for page in index.en_pages.iter().chain(index.pt_pages.iter()) {
-        if reserved.contains(page.links.rel_path.as_str()) {
-            bail!(
-                "output path collision: static page '{}' writes to '{}', which conflicts with generated blog output",
-                page.meta.title,
-                page.links.rel_path
-            );
-        }
-    }
-
     Ok(())
 }
 
@@ -215,7 +269,7 @@ fn should_skip_static_entry(name: &str) -> bool {
     name == ".git" || name == ".DS_Store" || name == "Thumbs.db" || name.ends_with('~')
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize> {
     fs::create_dir_all(dst)
         .with_context(|| format!("failed to create directory '{}'", dst.display()))?;
 
@@ -225,6 +279,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         .with_context(|| format!("failed to iterate static directory '{}'", src.display()))?;
     entries.sort_by_key(|e| e.path());
 
+    let mut copied = 0;
     for entry in entries {
         let src_path = entry.path();
         let file_name = entry.file_name();
@@ -235,7 +290,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 
         let dst_path = dst.join(&file_name);
         if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
+            copied += copy_dir_recursive(&src_path, &dst_path)?;
         } else if src_path.is_file() {
             fs::copy(&src_path, &dst_path).with_context(|| {
                 format!(
@@ -244,13 +299,15 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
                     dst_path.display()
                 )
             })?;
+            copied += 1;
         }
     }
 
-    Ok(())
+    Ok(copied)
 }
 
-fn copy_static_dirs(cfg: &Config) -> Result<()> {
+fn copy_static_dirs(cfg: &Config) -> Result<usize> {
+    let mut total = 0;
     for static_dir in cfg.all_static_dirs() {
         if !static_dir.exists() {
             bail!(
@@ -258,7 +315,7 @@ fn copy_static_dirs(cfg: &Config) -> Result<()> {
                 static_dir.display()
             );
         }
-        copy_dir_recursive(&static_dir, &cfg.output_dir)?;
+        total += copy_dir_recursive(&static_dir, &cfg.output_dir)?;
     }
-    Ok(())
+    Ok(total)
 }

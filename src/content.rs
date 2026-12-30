@@ -52,6 +52,12 @@ pub struct Frontmatter {
     pub draft: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct LoadError {
+    pub path: PathBuf,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RawPost {
     pub meta: Frontmatter,
@@ -209,74 +215,199 @@ pub fn parse_page_str(
     })
 }
 
+pub(crate) fn read_sorted_entries(dir: &Path, label: &str) -> Result<Vec<fs::DirEntry>> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .with_context(|| format!("failed to read {} directory '{}'", label, dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("failed to iterate {} directory '{}'", label, dir.display()))?;
+    entries.sort_by_key(|e| e.path());
+    Ok(entries)
+}
+
+fn first_err_or<T>(value: T, errors: Vec<LoadError>) -> Result<T> {
+    if let Some(err) = errors.into_iter().next() {
+        bail!("{}", err.message);
+    }
+    Ok(value)
+}
+
 fn collect_pages_recursive(
     lang_root: &Path,
     dir: &Path,
     lang: Lang,
     pages: &mut Vec<RawPage>,
-) -> Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .with_context(|| format!("failed to read pages directory '{}'", dir.display()))?
-        .collect::<std::io::Result<Vec<_>>>()
-        .with_context(|| format!("failed to iterate pages directory '{}'", dir.display()))?;
-    entries.sort_by_key(|e| e.path());
+    errors: &mut Vec<LoadError>,
+) {
+    let entries = match read_sorted_entries(dir, "pages") {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(LoadError {
+                path: dir.to_path_buf(),
+                message: format!("{:#}", err),
+            });
+            return;
+        }
+    };
 
     for entry in entries {
         let path = entry.path();
-        let file_name = entry.file_name();
-        let name_str = file_name.to_string_lossy();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
         if name_str.starts_with('.') || name_str.ends_with('~') {
             continue;
         }
 
         if path.is_dir() {
-            collect_pages_recursive(lang_root, &path, lang, pages)?;
+            collect_pages_recursive(lang_root, &path, lang, pages, errors);
         } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
-            let rel = path.strip_prefix(lang_root).with_context(|| {
-                format!(
-                    "failed to compute relative page path for '{}'",
-                    path.display()
-                )
-            })?;
-            let default_output = rel
-                .with_extension("html")
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let raw = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read page file '{}'", path.display()))?;
-            pages.push(parse_page_str(&raw, lang, path, &default_output)?);
+            let parsed = (|| -> Result<RawPage> {
+                let rel = path.strip_prefix(lang_root).with_context(|| {
+                    format!(
+                        "failed to compute relative page path for '{}'",
+                        path.display()
+                    )
+                })?;
+                let default_output = rel
+                    .with_extension("html")
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let raw = fs::read_to_string(&path)
+                    .with_context(|| format!("failed to read page file '{}'", path.display()))?;
+                parse_page_str(&raw, lang, path.clone(), &default_output)
+            })();
+            match parsed {
+                Ok(page) => pages.push(page),
+                Err(err) => errors.push(LoadError {
+                    path,
+                    message: format!("{:#}", err),
+                }),
+            }
         }
     }
-
-    Ok(())
 }
 
 pub fn load_all_pages(pages_dir: impl AsRef<Path>) -> Result<Vec<RawPage>> {
+    let (pages, errors) = load_all_pages_collecting(pages_dir);
+    first_err_or(pages, errors)
+}
+
+pub fn load_all_pages_collecting(pages_dir: impl AsRef<Path>) -> (Vec<RawPage>, Vec<LoadError>) {
     let pages_dir = pages_dir.as_ref();
     let mut pages = Vec::new();
+    let mut errors = Vec::new();
     if !pages_dir.exists() {
-        return Ok(pages);
+        return (pages, errors);
     }
 
     for lang in [Lang::En, Lang::PtBr] {
         let lang_dir = pages_dir.join(lang.dir_name());
-        if !lang_dir.exists() {
-            continue;
+        if lang_dir.exists() {
+            collect_pages_recursive(&lang_dir, &lang_dir, lang, &mut pages, &mut errors);
         }
-        collect_pages_recursive(&lang_dir, &lang_dir, lang, &mut pages)?;
     }
 
-    Ok(pages)
+    (pages, errors)
 }
 
-fn load_data_recursive(dir: &Path) -> Result<toml::Table> {
+fn load_data_recursive(dir: &Path, errors: &mut Vec<LoadError>) -> toml::Table {
     let mut table = toml::Table::new();
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .with_context(|| format!("failed to read data directory '{}'", dir.display()))?
-        .collect::<std::io::Result<Vec<_>>>()
-        .with_context(|| format!("failed to iterate data directory '{}'", dir.display()))?;
+    let entries = match read_sorted_entries(dir, "data") {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(LoadError {
+                path: dir.to_path_buf(),
+                message: format!("{:#}", err),
+            });
+            return table;
+        }
+    };
+
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || name_str.ends_with('~') {
+            continue;
+        }
+
+        let key = if path.is_dir() {
+            Some(name_str.into_owned())
+        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml") {
+            match path.file_stem().and_then(|s| s.to_str()) {
+                Some(stem) => Some(stem.to_string()),
+                None => {
+                    errors.push(LoadError {
+                        path: path.clone(),
+                        message: format!("invalid data filename '{}'", path.display()),
+                    });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let Some(key) = key else { continue };
+        if table.contains_key(&key) {
+            errors.push(LoadError {
+                path,
+                message: format!(
+                    "duplicate data key '{}' in '{}' (colliding file and directory)",
+                    key,
+                    dir.display()
+                ),
+            });
+            continue;
+        }
+
+        if path.is_dir() {
+            let sub = load_data_recursive(&path, errors);
+            table.insert(key, toml::Value::Table(sub));
+        } else {
+            let parsed = fs::read_to_string(&path)
+                .with_context(|| format!("failed to read data file '{}'", path.display()))
+                .and_then(|raw| {
+                    toml::from_str::<toml::Value>(&raw).with_context(|| {
+                        format!("failed to parse TOML data file '{}'", path.display())
+                    })
+                });
+            match parsed {
+                Ok(value) => {
+                    table.insert(key, value);
+                }
+                Err(err) => errors.push(LoadError {
+                    path,
+                    message: format!("{:#}", err),
+                }),
+            }
+        }
+    }
+
+    table
+}
+
+pub fn load_data_dir(data_dir: impl AsRef<Path>) -> Result<toml::Table> {
+    let (table, errors) = load_data_dir_collecting(data_dir);
+    first_err_or(table, errors)
+}
+
+pub fn load_data_dir_collecting(data_dir: impl AsRef<Path>) -> (toml::Table, Vec<LoadError>) {
+    let data_dir = data_dir.as_ref();
+    let mut errors = Vec::new();
+    if !data_dir.exists() {
+        return (toml::Table::new(), errors);
+    }
+    let table = load_data_recursive(data_dir, &mut errors);
+    (table, errors)
+}
+
+fn collect_data_file_keys_recursive(dir: &Path, prefix: &str, keys: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.path());
 
     for entry in entries {
@@ -286,47 +417,35 @@ fn load_data_recursive(dir: &Path) -> Result<toml::Table> {
         if name_str.starts_with('.') || name_str.ends_with('~') {
             continue;
         }
-
         if path.is_dir() {
-            let key = name_str.into_owned();
-            if table.contains_key(&key) {
-                bail!(
-                    "duplicate data key '{}' in '{}' (colliding file and directory)",
-                    key,
-                    dir.display()
-                );
-            }
-            let sub = load_data_recursive(&path)?;
-            table.insert(key, toml::Value::Table(sub));
-        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml") {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| anyhow::anyhow!("invalid data filename '{}'", path.display()))?;
-            if table.contains_key(stem) {
-                bail!(
-                    "duplicate data key '{}' in '{}' (colliding file and directory)",
-                    stem,
-                    dir.display()
-                );
-            }
-            let raw = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read data file '{}'", path.display()))?;
-            let value: toml::Value = toml::from_str(&raw)
-                .with_context(|| format!("failed to parse TOML data file '{}'", path.display()))?;
-            table.insert(stem.to_string(), value);
+            let next_prefix = if prefix.is_empty() {
+                name_str.into_owned()
+            } else {
+                format!("{}.{}", prefix, name_str)
+            };
+            collect_data_file_keys_recursive(&path, &next_prefix, keys);
+        } else if path.is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("toml")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            let key = if prefix.is_empty() {
+                stem.to_string()
+            } else {
+                format!("{}.{}", prefix, stem)
+            };
+            keys.push(key);
         }
     }
-
-    Ok(table)
 }
 
-pub fn load_data_dir(data_dir: impl AsRef<Path>) -> Result<toml::Table> {
+pub fn list_data_keys(data_dir: impl AsRef<Path>) -> Vec<String> {
     let data_dir = data_dir.as_ref();
-    if !data_dir.exists() {
-        return Ok(toml::Table::new());
+    let mut keys = Vec::new();
+    if data_dir.exists() {
+        collect_data_file_keys_recursive(data_dir, "", &mut keys);
     }
-    load_data_recursive(data_dir)
+    keys.sort();
+    keys
 }
 
 pub fn split_frontmatter(input: &str) -> Result<(&str, &str)> {
@@ -383,35 +502,46 @@ pub fn load_post_file(path: impl AsRef<Path>, lang: Lang) -> Result<RawPost> {
 }
 
 pub fn load_all_posts(content_dir: impl AsRef<Path>) -> Result<Vec<RawPost>> {
+    let (posts, errors) = load_all_posts_collecting(content_dir);
+    first_err_or(posts, errors)
+}
+
+pub fn load_all_posts_collecting(content_dir: impl AsRef<Path>) -> (Vec<RawPost>, Vec<LoadError>) {
     let content_dir = content_dir.as_ref();
     let mut posts = Vec::new();
+    let mut errors = Vec::new();
 
     for lang in [Lang::En, Lang::PtBr] {
         let lang_dir = content_dir.join(lang.dir_name());
         if !lang_dir.exists() {
             continue;
         }
-        let mut entries: Vec<_> = fs::read_dir(&lang_dir)
-            .with_context(|| format!("failed to read content directory '{}'", lang_dir.display()))?
-            .collect::<std::io::Result<Vec<_>>>()
-            .with_context(|| {
-                format!(
-                    "failed to iterate content directory '{}'",
-                    lang_dir.display()
-                )
-            })?;
-        entries.sort_by_key(|e| e.path());
+        let entries = match read_sorted_entries(&lang_dir, "content") {
+            Ok(v) => v,
+            Err(err) => {
+                errors.push(LoadError {
+                    path: lang_dir,
+                    message: format!("{:#}", err),
+                });
+                continue;
+            }
+        };
 
         for entry in entries {
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
-                let post = load_post_file(&path, lang)?;
-                posts.push(post);
+                match load_post_file(&path, lang) {
+                    Ok(post) => posts.push(post),
+                    Err(err) => errors.push(LoadError {
+                        path,
+                        message: format!("{:#}", err),
+                    }),
+                }
             }
         }
     }
 
-    Ok(posts)
+    (posts, errors)
 }
 
 pub fn create_post_skeleton(

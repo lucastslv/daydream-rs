@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use chrono::NaiveDate;
 use daydream_rs::build::{build_site_targets, is_safe_output_dir_to_clean, write_site};
@@ -8,6 +9,7 @@ use daydream_rs::config::Config;
 use daydream_rs::content::{Frontmatter, Lang, PageFrontmatter, RawPage, RawPost};
 use daydream_rs::render::Renderer;
 use daydream_rs::site::{build_site_index, build_site_index_with_pages};
+use serde_json::Value;
 
 #[test]
 fn test_render_index_and_post() {
@@ -449,6 +451,248 @@ fn test_write_site_rejects_page_colliding_with_blog_when_enabled() {
     assert!(err.to_string().contains("output path collision"));
     // Existing output directory should remain untouched on validation failure
     assert!(out_dir.join("keep.txt").exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_cli_check_aggregates_errors_and_warnings_without_touching_dist() {
+    let tmp = std::env::temp_dir().join(format!("daydream_test_cli_check_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+
+    fs::create_dir_all(tmp.join("content/en")).unwrap();
+    fs::create_dir_all(tmp.join("content/pages/en")).unwrap();
+    fs::create_dir_all(tmp.join("data")).unwrap();
+    fs::create_dir_all(tmp.join("templates")).unwrap();
+    fs::create_dir_all(tmp.join("static")).unwrap();
+    fs::create_dir_all(tmp.join("dist")).unwrap();
+    fs::write(tmp.join("dist/sentinel.txt"), "untouched").unwrap();
+
+    // 1. Valid EN-only post referencing missing image (triggers missing_translation + missing_asset warnings)
+    fs::write(
+        tmp.join("content/en/2026-11-12-good.md"),
+        r#"+++
+title = "Good Post"
+slug = "good"
+date = "2026-11-12"
+summary = "Summary"
+image = "img/missing.png"
++++
+Hello!
+"#,
+    )
+    .unwrap();
+    // 2. Broken post frontmatter (unknown field)
+    fs::write(
+        tmp.join("content/en/2026-11-13-bad.md"),
+        r#"+++
+title = "Bad Post"
+slug = "bad"
+date = "2026-11-13"
+summary = "Summary"
+extra_typo = true
++++
+Body
+"#,
+    )
+    .unwrap();
+    // 3. Broken data file
+    fs::write(tmp.join("data/broken.toml"), "not valid toml = [").unwrap();
+    // 4. Page referencing missing template
+    fs::write(
+        tmp.join("content/pages/en/about.md"),
+        r#"+++
+title = "About"
+template = "does_not_exist.html"
++++
+Body
+"#,
+    )
+    .unwrap();
+
+    let config_path = tmp.join("daydream.toml");
+    fs::write(
+        &config_path,
+        r#"
+site_title = "Check Site"
+author = "Tester"
+base_url = "https://example.com"
+static_dirs = ["static", "missing-static"]
+output_dir = "dist"
+"#,
+    )
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_daydream");
+    let output = Command::new(bin)
+        .args(["-c", config_path.to_str().unwrap(), "check", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["command"], "check");
+    // Should aggregate all 4 errors in one pass (missing_static_dir, data_error, post_frontmatter, missing_template)
+    assert_eq!(json["error_count"], 4);
+    assert!(json["warning_count"].as_u64().unwrap() >= 2);
+    // dist must remain completely untouched
+    assert!(tmp.join("dist/sentinel.txt").exists());
+    assert!(!tmp.join("dist/blog.html").exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_cli_check_strict_and_inspect_build_new_schema_json() {
+    let tmp =
+        std::env::temp_dir().join(format!("daydream_test_cli_agentic_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+
+    fs::create_dir_all(tmp.join("data/nested")).unwrap();
+    fs::create_dir_all(tmp.join("static/img")).unwrap();
+    fs::create_dir_all(tmp.join("templates/partials")).unwrap();
+    fs::write(tmp.join("data/projects.toml"), r#"items = ["Daydream"]"#).unwrap();
+    fs::write(tmp.join("data/nested/nav.toml"), r#"links = ["Home"]"#).unwrap();
+    fs::write(tmp.join("static/img/ok.png"), b"png").unwrap();
+    fs::write(tmp.join("templates/partials/tag.html"), "<span>ok</span>").unwrap();
+
+    let config_path = tmp.join("daydream.toml");
+    fs::write(
+        &config_path,
+        r#"
+site_title = "Agentic Site"
+author = "Tester"
+base_url = "https://example.com"
+static_dirs = ["static"]
+output_dir = "dist"
+"#,
+    )
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_daydream");
+
+    // 1. `new --json` creates draft EN post (only EN, so missing PT-BR translation)
+    let new_out = Command::new(bin)
+        .args([
+            "-c",
+            config_path.to_str().unwrap(),
+            "new",
+            "hello-agent",
+            "--title",
+            r#"Hello "Agent""#,
+            "--lang",
+            "en",
+            "--publish",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(new_out.status.success());
+    let new_json: Value = serde_json::from_slice(&new_out.stdout).unwrap();
+    assert_eq!(new_json["ok"], true);
+    assert_eq!(new_json["draft"], false);
+    assert_eq!(new_json["created"].as_array().unwrap().len(), 1);
+
+    // 2. `check --json` passes with 1 warning (missing translation); `--strict` fails
+    let check_ok = Command::new(bin)
+        .args(["-c", config_path.to_str().unwrap(), "check", "--json"])
+        .output()
+        .unwrap();
+    assert!(check_ok.status.success());
+    let check_json: Value = serde_json::from_slice(&check_ok.stdout).unwrap();
+    assert_eq!(check_json["ok"], true);
+    assert_eq!(check_json["error_count"], 0);
+    assert_eq!(check_json["warning_count"], 1);
+
+    let check_strict = Command::new(bin)
+        .args([
+            "-c",
+            config_path.to_str().unwrap(),
+            "check",
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!check_strict.status.success());
+    let strict_json: Value = serde_json::from_slice(&check_strict.stdout).unwrap();
+    assert_eq!(strict_json["ok"], false);
+    assert_eq!(strict_json["strict"], true);
+
+    // 3. `inspect --json` reports posts, missing translations, templates, and data keys
+    let inspect_out = Command::new(bin)
+        .args(["-c", config_path.to_str().unwrap(), "inspect", "--json"])
+        .output()
+        .unwrap();
+    assert!(inspect_out.status.success());
+    let inspect_json: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    assert_eq!(inspect_json["ok"], true);
+    assert_eq!(inspect_json["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        inspect_json["missing_translations"]["posts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        inspect_json["data_keys"],
+        serde_json::json!(["nested.nav", "projects"])
+    );
+    assert_eq!(
+        inspect_json["templates"]["user"],
+        serde_json::json!(["partials/tag.html"])
+    );
+
+    // 4. `build --json` returns counts and generated_files
+    let build_out = Command::new(bin)
+        .args(["-c", config_path.to_str().unwrap(), "build", "--json"])
+        .output()
+        .unwrap();
+    assert!(build_out.status.success());
+    let build_json: Value = serde_json::from_slice(&build_out.stdout).unwrap();
+    assert_eq!(build_json["ok"], true);
+    let target = &build_json["targets"][0];
+    assert_eq!(target["counts"]["en_posts"], 1);
+    assert_eq!(target["counts"]["static_files"], 1);
+    assert_eq!(
+        target["generated_files"],
+        serde_json::json!(["blog.html", "blog/hello-agent.html", "pt-br/blog.html"])
+    );
+
+    // 5. `docs` (embedded reference Markdown + `--json`)
+    let docs_out = Command::new(bin).args(["docs"]).output().unwrap();
+    assert!(docs_out.status.success());
+    assert!(String::from_utf8_lossy(&docs_out.stdout).contains("# Daydream Reference"));
+
+    let docs_json_out = Command::new(bin).args(["docs", "--json"]).output().unwrap();
+    assert!(docs_json_out.status.success());
+    let docs_json: Value = serde_json::from_slice(&docs_json_out.stdout).unwrap();
+    assert_eq!(docs_json["ok"], true);
+    assert_eq!(docs_json["command"], "docs");
+    assert!(
+        docs_json["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("daydream check --json")
+    );
+
+    // 6. `--json` error envelope on missing config
+    let err_out = Command::new(bin)
+        .args(["-c", "/nonexistent/daydream.toml", "build", "--json"])
+        .output()
+        .unwrap();
+    assert!(!err_out.status.success());
+    let err_json: Value = serde_json::from_slice(&err_out.stdout).unwrap();
+    assert_eq!(err_json["ok"], false);
+    assert_eq!(err_json["command"], "build");
+    assert!(
+        err_json["error"]
+            .as_str()
+            .unwrap()
+            .contains("failed to read config")
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

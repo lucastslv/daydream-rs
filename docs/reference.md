@@ -12,9 +12,14 @@ Omitting a subcommand runs `daydream build`.
 
 | Command | Flags | Description |
 | --- | --- | --- |
-| `build` | `--drafts`, `-v/--variant <NAME>`, `--all` | Render the site (or a single variant) into `output_dir`. |
-| `serve` | `--drafts`, `-v/--variant <NAME>`, `-p/--port <2005>`, `-b/--bind <127.0.0.1>` | Local HTTP server with auto-rebuild and LiveReload. |
-| `new <slug>` | `-t/--title <TITLE>`, `-l/--lang <en\|pt-br\|both>`, `--publish` | Create Markdown post skeleton(s) in `content_dir` (`draft = true` by default). |
+| `build` | `--drafts`, `-v/--variant <NAME>`, `--all`, `--json` | Render the site (or a single variant) into `output_dir`. |
+| `check` | `--drafts`, `-v/--variant <NAME>`, `--all`, `--strict`, `--json` | Validate config, content, data, paths, and templates in memory without writing to `output_dir`. |
+| `inspect` | `--drafts`, `-v/--variant <NAME>`, `--json` | Inspect resolved config, variants, posts, pages, missing translations, templates, and data keys. |
+| `serve` | `--drafts`, `-v/--variant <NAME>`, `-p/--port <2005>`, `-b/--bind <127.0.0.1>` | Local HTTP server with auto-rebuild and LiveReload (`--port 0` binds an ephemeral port). |
+| `new <slug>` | `-t/--title <TITLE>`, `-l/--lang <en\|pt-br\|both>`, `--publish`, `--json` | Create Markdown post skeleton(s) in `content_dir` (`draft = true` by default). |
+| `docs` | `--json` | Print this embedded technical reference directly from the installed binary. |
+
+When `--json` is passed, both successful results and errors are printed as structured JSON on stdout (`{"ok": true|false, ...}`) with standard exit codes (`0` on success, `1` on failure).
 
 ## Configuration (`daydream.toml`)
 
@@ -115,7 +120,7 @@ All `.toml` files under `data_dir` are loaded recursively into `data` in every t
 
 ## Templates & Context (MiniJinja)
 
-Every `.html`, `.htm`, `.jinja`, and `.j2` file under `templates_dir` (including nested subdirectories like `partials/`) is loaded automatically. Built-in fallbacks exist for `base.html`, `blog_index.html`, and `post.html` when not overridden.
+Every `.html`, `.htm`, `.jinja`, and `.j2` file under `templates_dir` (including nested subdirectories like `partials/`) is loaded automatically. Built-in fallbacks exist for `base.html`, `blog_index.html`, and `post.html` when not overridden. MiniJinja runs with `UndefinedBehavior::SemiStrict`: undefined variables fail when printed or iterated, while truthiness checks like `{% if extra.optional %}` evaluate to `false`.
 
 ### Global Context Variables
 
@@ -150,6 +155,16 @@ Every `.html`, `.htm`, `.jinja`, and `.j2` file under `templates_dir` (including
 - **`blog_index.html`**: `posts` (list of `Post` for the current language, newest first).
 - **`post.html`**: `post` (`meta`, `lang`, `formatted_date`, `iso_date`, `html_body`, `reading_time_min`, `index_href`, plus all bilingual link fields).
 - **Static page templates**: `page` (`meta`, `output`, `lang`, `html_body`, plus all bilingual link fields) and `posts` (current language posts).
+
+## Agentic & Automated Workflows
+
+Daydream is designed for non-interactive automation and AI coding agents:
+
+1. Run `daydream docs` to read the exact reference embedded in the installed binary.
+2. Run `daydream inspect --json` to discover variants, posts, pages, templates, `data` keys, and untranslated items.
+3. Create drafts safely with `daydream new <slug> --title "..." --json`.
+4. Run `daydream check --json` (optionally `--drafts` and `--strict`) to aggregate all schema, collision, template, translation, and local asset diagnostics without touching `output_dir`.
+5. Run `daydream build --json` to build and inspect `counts` and `generated_files`.
 
 ## CI & Deployment
 

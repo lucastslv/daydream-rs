@@ -1,17 +1,26 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use minijinja::{Environment, UndefinedBehavior};
 use serde::Serialize;
 
 use crate::config::{Config, VariantInfo};
-use crate::content::Lang;
+use crate::content::{Lang, read_sorted_entries};
 use crate::site::{BilingualLinks, Page, Post};
+
+#[derive(Debug, Clone)]
+pub struct TemplateLoadError {
+    pub path: PathBuf,
+    pub template_name: Option<String>,
+    pub message: String,
+}
 
 pub struct Renderer {
     env: Environment<'static>,
+    user_templates: Vec<String>,
+    builtin_fallbacks: Vec<String>,
 }
 
 /// Holds precomputed per-build context (`variants`) so rendering many pages
@@ -95,55 +104,89 @@ fn load_templates_recursive(
     dir: &Path,
     env: &mut Environment<'static>,
     loaded: &mut HashSet<String>,
-) -> Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .with_context(|| format!("failed to read templates directory '{}'", dir.display()))?
-        .collect::<std::io::Result<Vec<_>>>()
-        .with_context(|| format!("failed to iterate templates directory '{}'", dir.display()))?;
-    entries.sort_by_key(|e| e.path());
+    errors: &mut Vec<TemplateLoadError>,
+) {
+    let entries = match read_sorted_entries(dir, "templates") {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(TemplateLoadError {
+                path: dir.to_path_buf(),
+                template_name: None,
+                message: format!("{:#}", err),
+            });
+            return;
+        }
+    };
 
     for entry in entries {
         let path = entry.path();
-        let file_name = entry.file_name();
-        let name_str = file_name.to_string_lossy();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
         if name_str.starts_with('.') || name_str.ends_with('~') {
             continue;
         }
 
         if path.is_dir() {
-            load_templates_recursive(root, &path, env, loaded)?;
+            load_templates_recursive(root, &path, env, loaded, errors);
         } else if path.is_file() && is_template_file(&path) {
-            let rel = path.strip_prefix(root).with_context(|| {
-                format!(
-                    "failed to compute relative template path for '{}'",
-                    path.display()
-                )
-            })?;
-            let template_name = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let source = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read template '{}'", path.display()))?;
-            env.add_template_owned(template_name.clone(), source)
-                .with_context(|| format!("failed to compile template '{}'", template_name))?;
-            loaded.insert(template_name);
+            let mut template_name = None;
+            let result = (|| -> Result<String> {
+                let rel = path.strip_prefix(root).with_context(|| {
+                    format!(
+                        "failed to compute relative template path for '{}'",
+                        path.display()
+                    )
+                })?;
+                let name = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                template_name = Some(name.clone());
+                let source = fs::read_to_string(&path)
+                    .with_context(|| format!("failed to read template '{}'", path.display()))?;
+                env.add_template_owned(name.clone(), source)
+                    .with_context(|| format!("failed to compile template '{}'", name))?;
+                Ok(name)
+            })();
+            match result {
+                Ok(name) => {
+                    loaded.insert(name);
+                }
+                Err(err) => errors.push(TemplateLoadError {
+                    path,
+                    template_name,
+                    message: format!("{:#}", err),
+                }),
+            }
         }
     }
-
-    Ok(())
 }
 
 impl Renderer {
     pub fn new(templates_dir: impl AsRef<Path>) -> Result<Self> {
+        let (renderer, errors) = Self::new_collecting(templates_dir);
+        if let Some(err) = errors.into_iter().next() {
+            bail!("{}", err.message);
+        }
+        Ok(renderer)
+    }
+
+    pub fn new_collecting(templates_dir: impl AsRef<Path>) -> (Self, Vec<TemplateLoadError>) {
         let templates_dir = templates_dir.as_ref();
         let mut env = Environment::new();
         env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
         let mut loaded = HashSet::new();
+        let mut errors = Vec::new();
 
         if templates_dir.exists() {
-            load_templates_recursive(templates_dir, templates_dir, &mut env, &mut loaded)?;
+            load_templates_recursive(
+                templates_dir,
+                templates_dir,
+                &mut env,
+                &mut loaded,
+                &mut errors,
+            );
         }
 
         let defaults = [
@@ -152,14 +195,40 @@ impl Renderer {
             ("post.html", DEFAULT_POST_HTML),
         ];
 
+        let mut builtin_fallbacks = Vec::new();
         for (name, builtin) in defaults {
             if !loaded.contains(name) {
-                env.add_template_owned(name.to_string(), builtin.to_string())
-                    .with_context(|| format!("failed to compile built-in template '{}'", name))?;
+                if let Err(err) = env.add_template_owned(name.to_string(), builtin.to_string()) {
+                    errors.push(TemplateLoadError {
+                        path: PathBuf::from(name),
+                        template_name: Some(name.to_string()),
+                        message: format!("failed to compile built-in template '{}': {}", name, err),
+                    });
+                } else {
+                    builtin_fallbacks.push(name.to_string());
+                }
             }
         }
 
-        Ok(Self { env })
+        let mut user_templates: Vec<String> = loaded.into_iter().collect();
+        user_templates.sort();
+
+        (
+            Self {
+                env,
+                user_templates,
+                builtin_fallbacks,
+            },
+            errors,
+        )
+    }
+
+    pub fn user_templates(&self) -> &[String] {
+        &self.user_templates
+    }
+
+    pub fn builtin_fallbacks(&self) -> &[String] {
+        &self.builtin_fallbacks
     }
 
     pub fn has_template(&self, name: &str) -> bool {

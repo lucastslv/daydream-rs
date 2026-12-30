@@ -1,6 +1,8 @@
 pub mod build;
+pub mod check;
 pub mod config;
 pub mod content;
+pub mod inspect;
 pub mod markdown;
 pub mod render;
 pub mod serve;

@@ -29,13 +29,14 @@ cargo install --path .
    ```bash
    daydream new my-first-post --title "My First Post"
    ```
-3. Build the site, or serve locally with LiveReload (`http://127.0.0.1:2005`):
+3. Validate, build, or serve locally with LiveReload (`http://127.0.0.1:2005`):
    ```bash
+   daydream check
    daydream build
    daydream serve --drafts
    ```
 
-Run `daydream --help` for all options (`--drafts`, `--variant`, `--all`, `--port`, etc.).
+Run `daydream --help` for all options (`check`, `inspect`, `docs`, `--json`, `--strict`, `--drafts`, `--variant`, `--port`, etc.).
 
 ## Project Layout
 

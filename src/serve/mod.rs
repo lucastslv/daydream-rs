@@ -59,12 +59,13 @@ pub fn run_serve(
     let addr = format!("{}:{}", bind, port);
     let listener = TcpListener::bind(&addr)
         .with_context(|| format!("failed to bind HTTP server to '{}'", addr))?;
+    let bound_addr = listener.local_addr().map(|a| a.to_string()).unwrap_or(addr);
 
     println!(
         "[{}] Serving '{}' at http://{}/ (LiveReload enabled, Ctrl+C to stop)",
         Local::now().format("%H:%M:%S"),
         initial_cfg.output_dir.display(),
-        addr
+        bound_addr
     );
 
     let version = Arc::new(AtomicU64::new(1));

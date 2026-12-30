@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -16,10 +17,67 @@ const DEFAULT_BASE_HTML: &str = include_str!("../templates/base.html");
 const DEFAULT_BLOG_INDEX_HTML: &str = include_str!("../templates/blog_index.html");
 const DEFAULT_POST_HTML: &str = include_str!("../templates/post.html");
 
+fn is_template_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("html" | "htm" | "jinja" | "j2")
+    )
+}
+
+fn load_templates_recursive(
+    root: &Path,
+    dir: &Path,
+    env: &mut Environment<'static>,
+    loaded: &mut HashSet<String>,
+) -> Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .with_context(|| format!("failed to read templates directory '{}'", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("failed to iterate templates directory '{}'", dir.display()))?;
+    entries.sort_by_key(|e| e.path());
+
+    for entry in entries {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if name_str.starts_with('.') || name_str.ends_with('~') {
+            continue;
+        }
+
+        if path.is_dir() {
+            load_templates_recursive(root, &path, env, loaded)?;
+        } else if path.is_file() && is_template_file(&path) {
+            let rel = path.strip_prefix(root).with_context(|| {
+                format!(
+                    "failed to compute relative template path for '{}'",
+                    path.display()
+                )
+            })?;
+            let template_name = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let source = fs::read_to_string(&path)
+                .with_context(|| format!("failed to read template '{}'", path.display()))?;
+            env.add_template_owned(template_name.clone(), source)
+                .with_context(|| format!("failed to compile template '{}'", template_name))?;
+            loaded.insert(template_name);
+        }
+    }
+
+    Ok(())
+}
+
 impl Renderer {
     pub fn new(templates_dir: impl AsRef<Path>) -> Result<Self> {
         let templates_dir = templates_dir.as_ref();
         let mut env = Environment::new();
+        let mut loaded = HashSet::new();
+
+        if templates_dir.exists() {
+            load_templates_recursive(templates_dir, templates_dir, &mut env, &mut loaded)?;
+        }
 
         let defaults = [
             ("base.html", DEFAULT_BASE_HTML),
@@ -28,18 +86,17 @@ impl Renderer {
         ];
 
         for (name, builtin) in defaults {
-            let path = templates_dir.join(name);
-            let source = if path.exists() {
-                fs::read_to_string(&path)
-                    .with_context(|| format!("failed to read template '{}'", path.display()))?
-            } else {
-                builtin.to_string()
-            };
-            env.add_template_owned(name.to_string(), source)
-                .with_context(|| format!("failed to compile template '{}'", name))?;
+            if !loaded.contains(name) {
+                env.add_template_owned(name.to_string(), builtin.to_string())
+                    .with_context(|| format!("failed to compile built-in template '{}'", name))?;
+            }
         }
 
         Ok(Self { env })
+    }
+
+    pub fn has_template(&self, name: &str) -> bool {
+        self.env.get_template(name).is_ok()
     }
 
     pub fn render_blog_index(&self, cfg: &Config, lang: Lang, posts: &[Post]) -> Result<String> {
@@ -296,5 +353,40 @@ mod tests {
         assert!(
             pt_post_html.contains(r#"<meta name="twitter:card" content="summary_large_image">"#)
         );
+    }
+
+    #[test]
+    fn test_load_custom_templates_and_partials() {
+        let tmp =
+            std::env::temp_dir().join(format!("daydream_test_templates_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("partials")).unwrap();
+        fs::write(
+            tmp.join("partials/badge.html"),
+            r#"<span class="badge">{{ label }}</span>"#,
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("custom.html"),
+            r#"<div>{% include "partials/badge.html" %}</div>"#,
+        )
+        .unwrap();
+
+        let renderer = Renderer::new(&tmp).unwrap();
+        assert!(renderer.has_template("base.html"));
+        assert!(renderer.has_template("blog_index.html"));
+        assert!(renderer.has_template("post.html"));
+        assert!(renderer.has_template("custom.html"));
+        assert!(renderer.has_template("partials/badge.html"));
+
+        let rendered = renderer
+            .env
+            .get_template("custom.html")
+            .unwrap()
+            .render(context! { label => "ok" })
+            .unwrap();
+        assert_eq!(rendered, r#"<div><span class="badge">ok</span></div>"#);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

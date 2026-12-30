@@ -157,6 +157,7 @@ impl Renderer {
             "summary"
         };
 
+        let variants = cfg.variant_infos();
         let html = tmpl.render(context! {
             lang_code => lang.code(),
             is_pt => is_pt,
@@ -167,6 +168,10 @@ impl Renderer {
             subtitle_en => &cfg.subtitle_en,
             subtitle_pt => &cfg.subtitle_pt,
             footer_text => &cfg.footer_text,
+            blog_enabled => cfg.blog_enabled,
+            variant => &cfg.active_variant,
+            variants => variants,
+            extra => &cfg.extra,
             og_type => "website",
             og_title => &page_title,
             og_description => og_description,
@@ -213,6 +218,7 @@ impl Renderer {
             "summary"
         };
 
+        let variants = cfg.variant_infos();
         let html = tmpl.render(context! {
             lang_code => post.lang.code(),
             is_pt => is_pt,
@@ -223,6 +229,10 @@ impl Renderer {
             subtitle_en => &cfg.subtitle_en,
             subtitle_pt => &cfg.subtitle_pt,
             footer_text => &cfg.footer_text,
+            blog_enabled => cfg.blog_enabled,
+            variant => &cfg.active_variant,
+            variants => variants,
+            extra => &cfg.extra,
             og_type => "article",
             og_title => &post.meta.title,
             og_description => &post.meta.summary,
@@ -288,6 +298,7 @@ impl Renderer {
             "summary"
         };
 
+        let variants = cfg.variant_infos();
         let html = tmpl.render(context! {
             lang_code => page.lang.code(),
             is_pt => is_pt,
@@ -298,6 +309,10 @@ impl Renderer {
             subtitle_en => &cfg.subtitle_en,
             subtitle_pt => &cfg.subtitle_pt,
             footer_text => &cfg.footer_text,
+            blog_enabled => cfg.blog_enabled,
+            variant => &cfg.active_variant,
+            variants => variants,
+            extra => &cfg.extra,
             og_type => og_type,
             og_title => &page.meta.title,
             og_description => og_description,
@@ -326,41 +341,48 @@ impl Renderer {
 
     pub fn write_site(&self, cfg: &Config, index: &SiteIndex, data: &toml::Table) -> Result<()> {
         let out_dir = &cfg.output_dir;
-        let en_blog_dir = out_dir.join("blog");
-        let pt_dir = out_dir.join("pt-br");
-        let pt_blog_dir = pt_dir.join("blog");
+        fs::create_dir_all(out_dir)
+            .with_context(|| format!("failed to create directory '{}'", out_dir.display()))?;
 
-        fs::create_dir_all(&en_blog_dir)
-            .with_context(|| format!("failed to create directory '{}'", en_blog_dir.display()))?;
-        fs::create_dir_all(&pt_blog_dir)
-            .with_context(|| format!("failed to create directory '{}'", pt_blog_dir.display()))?;
+        if cfg.blog_enabled {
+            let en_blog_dir = out_dir.join("blog");
+            let pt_dir = out_dir.join("pt-br");
+            let pt_blog_dir = pt_dir.join("blog");
 
-        // 1. Render EN blog index -> blog.html
-        let en_index_html = self.render_blog_index(cfg, Lang::En, &index.en_posts, data)?;
-        let en_index_path = out_dir.join("blog.html");
-        fs::write(&en_index_path, en_index_html)
-            .with_context(|| format!("failed to write '{}'", en_index_path.display()))?;
+            fs::create_dir_all(&en_blog_dir).with_context(|| {
+                format!("failed to create directory '{}'", en_blog_dir.display())
+            })?;
+            fs::create_dir_all(&pt_blog_dir).with_context(|| {
+                format!("failed to create directory '{}'", pt_blog_dir.display())
+            })?;
 
-        // 2. Render PT-BR blog index -> pt-br/blog.html
-        let pt_index_html = self.render_blog_index(cfg, Lang::PtBr, &index.pt_posts, data)?;
-        let pt_index_path = pt_dir.join("blog.html");
-        fs::write(&pt_index_path, pt_index_html)
-            .with_context(|| format!("failed to write '{}'", pt_index_path.display()))?;
+            // 1. Render EN blog index -> blog.html
+            let en_index_html = self.render_blog_index(cfg, Lang::En, &index.en_posts, data)?;
+            let en_index_path = out_dir.join("blog.html");
+            fs::write(&en_index_path, en_index_html)
+                .with_context(|| format!("failed to write '{}'", en_index_path.display()))?;
 
-        // 3. Render EN posts -> blog/<slug>.html
-        for post in &index.en_posts {
-            let html = self.render_post(cfg, post, data)?;
-            let dest = out_dir.join(&post.rel_path);
-            fs::write(&dest, html)
-                .with_context(|| format!("failed to write '{}'", dest.display()))?;
-        }
+            // 2. Render PT-BR blog index -> pt-br/blog.html
+            let pt_index_html = self.render_blog_index(cfg, Lang::PtBr, &index.pt_posts, data)?;
+            let pt_index_path = pt_dir.join("blog.html");
+            fs::write(&pt_index_path, pt_index_html)
+                .with_context(|| format!("failed to write '{}'", pt_index_path.display()))?;
 
-        // 4. Render PT-BR posts -> pt-br/blog/<slug>.html
-        for post in &index.pt_posts {
-            let html = self.render_post(cfg, post, data)?;
-            let dest = out_dir.join(&post.rel_path);
-            fs::write(&dest, html)
-                .with_context(|| format!("failed to write '{}'", dest.display()))?;
+            // 3. Render EN posts -> blog/<slug>.html
+            for post in &index.en_posts {
+                let html = self.render_post(cfg, post, data)?;
+                let dest = out_dir.join(&post.rel_path);
+                fs::write(&dest, html)
+                    .with_context(|| format!("failed to write '{}'", dest.display()))?;
+            }
+
+            // 4. Render PT-BR posts -> pt-br/blog/<slug>.html
+            for post in &index.pt_posts {
+                let html = self.render_post(cfg, post, data)?;
+                let dest = out_dir.join(&post.rel_path);
+                fs::write(&dest, html)
+                    .with_context(|| format!("failed to write '{}'", dest.display()))?;
+            }
         }
 
         // 5. Render EN static pages
@@ -417,6 +439,14 @@ mod tests {
             data_dir: PathBuf::from("data"),
             templates_dir: PathBuf::from("templates"),
             output_dir: PathBuf::from("dist"),
+            blog_enabled: true,
+            default_variant: None,
+            shared_static_dirs: vec![],
+            static_dirs: vec![],
+            extra: toml::Table::new(),
+            variants: std::collections::BTreeMap::new(),
+            active_variant: None,
+            config_dir: PathBuf::from("."),
         };
 
         let renderer = Renderer::new(&cfg.templates_dir).unwrap();
@@ -524,6 +554,14 @@ mod tests {
             data_dir: PathBuf::from("data"),
             templates_dir: tmp.clone(),
             output_dir: PathBuf::from("dist"),
+            blog_enabled: false,
+            default_variant: None,
+            shared_static_dirs: vec![],
+            static_dirs: vec![],
+            extra: toml::Table::new(),
+            variants: std::collections::BTreeMap::new(),
+            active_variant: Some("workbench".to_string()),
+            config_dir: PathBuf::from("."),
         };
 
         let raw_pages = vec![

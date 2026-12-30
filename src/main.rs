@@ -37,17 +37,26 @@ enum NewLang {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Build blog pages into output directory
+    /// Build site and blog pages into output directory
     Build {
-        /// Include draft posts in the output
+        /// Include draft posts and pages in the output
         #[arg(long)]
         drafts: bool,
+        /// Build a specific variant defined under [variants.<name>]
+        #[arg(short, long, conflicts_with = "all")]
+        variant: Option<String>,
+        /// Build all variants defined under [variants.<name>]
+        #[arg(long)]
+        all: bool,
     },
     /// Serve the site locally with live reload on changes
     Serve {
-        /// Include draft posts in the output
+        /// Include draft posts and pages in the output
         #[arg(long)]
         drafts: bool,
+        /// Variant defined under [variants.<name>] to serve
+        #[arg(short, long)]
+        variant: Option<String>,
         /// Port to listen on
         #[arg(short, long, default_value_t = 2005)]
         port: u16,
@@ -128,19 +137,52 @@ fn humanize_slug(slug: &str) -> String {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    match cli.command.unwrap_or(Command::Build { drafts: false }) {
-        Command::Build { drafts } => {
-            let (cfg, index) = serve::build_site(&cli.config, drafts)?;
+    match cli.command.unwrap_or(Command::Build {
+        drafts: false,
+        variant: None,
+        all: false,
+    }) {
+        Command::Build {
+            drafts,
+            variant,
+            all,
+        } => {
+            let results = serve::build_site_targets(&cli.config, variant.as_deref(), all, drafts)?;
 
-            println!(
-                "Built {} EN post(s) and {} PT-BR post(s) into '{}'",
-                index.en_posts.len(),
-                index.pt_posts.len(),
-                cfg.output_dir.display()
-            );
+            for (cfg, index) in results {
+                let prefix = cfg
+                    .active_variant
+                    .as_deref()
+                    .map(|v| format!("[{}] ", v))
+                    .unwrap_or_default();
+                let total_pages = index.en_pages.len() + index.pt_pages.len();
+                if total_pages > 0 {
+                    println!(
+                        "{}Built {} page(s), {} EN post(s), and {} PT-BR post(s) into '{}'",
+                        prefix,
+                        total_pages,
+                        index.en_posts.len(),
+                        index.pt_posts.len(),
+                        cfg.output_dir.display()
+                    );
+                } else {
+                    println!(
+                        "{}Built {} EN post(s) and {} PT-BR post(s) into '{}'",
+                        prefix,
+                        index.en_posts.len(),
+                        index.pt_posts.len(),
+                        cfg.output_dir.display()
+                    );
+                }
+            }
         }
-        Command::Serve { drafts, port, bind } => {
-            serve::run_serve(&cli.config, drafts, &bind, port)?;
+        Command::Serve {
+            drafts,
+            variant,
+            port,
+            bind,
+        } => {
+            serve::run_serve(&cli.config, variant.as_deref(), drafts, &bind, port)?;
         }
         Command::New { slug, title, lang } => {
             let cfg = config::Config::load(&cli.config)?;

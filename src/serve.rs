@@ -33,22 +33,65 @@ const LIVE_RELOAD_SNIPPET: &str = r#"<script>
 })();
 </script>"#;
 
-pub fn build_site(config_path: &Path, drafts: bool) -> Result<(Config, site::SiteIndex)> {
-    let cfg = Config::load(config_path)?;
-    let raw_posts = content::load_all_posts(&cfg.content_dir)?;
+pub fn build_target(cfg: &Config, drafts: bool) -> Result<site::SiteIndex> {
+    let raw_posts = if cfg.blog_enabled {
+        content::load_all_posts(&cfg.content_dir)?
+    } else {
+        Vec::new()
+    };
     let raw_pages = content::load_all_pages(cfg.resolved_pages_dir())?;
     let data = content::load_data_dir(&cfg.data_dir)?;
     let index = site::build_site_index_with_pages(raw_posts, raw_pages, drafts);
     let renderer = render::Renderer::new(&cfg.templates_dir)?;
-    renderer.write_site(&cfg, &index, &data)?;
+    renderer.write_site(cfg, &index, &data)?;
+    Ok(index)
+}
+
+pub fn build_site_targets(
+    config_path: &Path,
+    variant: Option<&str>,
+    build_all: bool,
+    drafts: bool,
+) -> Result<Vec<(Config, site::SiteIndex)>> {
+    let base_cfg = Config::load(config_path)?;
+    let targets = base_cfg.resolve_build_targets(variant, build_all)?;
+    let mut built = Vec::with_capacity(targets.len());
+    for cfg in targets {
+        let index = build_target(&cfg, drafts)?;
+        built.push((cfg, index));
+    }
+    Ok(built)
+}
+
+pub fn build_site_for_serve(
+    config_path: &Path,
+    variant: Option<&str>,
+    drafts: bool,
+) -> Result<(Config, site::SiteIndex)> {
+    let base_cfg = Config::load(config_path)?;
+    let cfg = base_cfg.resolve_serve_target(variant)?;
+    let index = build_target(&cfg, drafts)?;
     Ok((cfg, index))
 }
 
-pub fn run_serve(config_path: &Path, drafts: bool, bind: &str, port: u16) -> Result<()> {
-    let (initial_cfg, initial_index) = build_site(config_path, drafts)?;
+pub fn run_serve(
+    config_path: &Path,
+    variant: Option<&str>,
+    drafts: bool,
+    bind: &str,
+    port: u16,
+) -> Result<()> {
+    let (initial_cfg, initial_index) = build_site_for_serve(config_path, variant, drafts)?;
+    let variant_label = initial_cfg
+        .active_variant
+        .as_deref()
+        .map(|v| format!(" [{}]", v))
+        .unwrap_or_default();
     println!(
-        "[{}] Built {} EN post(s) and {} PT-BR post(s) into '{}'",
+        "[{}]{} Built {} page(s), {} EN post(s), and {} PT-BR post(s) into '{}'",
         Local::now().format("%H:%M:%S"),
+        variant_label,
+        initial_index.en_pages.len() + initial_index.pt_pages.len(),
         initial_index.en_posts.len(),
         initial_index.pt_posts.len(),
         initial_cfg.output_dir.display()
@@ -71,6 +114,7 @@ pub fn run_serve(config_path: &Path, drafts: bool, bind: &str, port: u16) -> Res
     // Spawn file watcher thread
     {
         let config_path = config_path.to_path_buf();
+        let variant_owned = variant.map(str::to_string);
         let version = Arc::clone(&version);
         let output_dir_lock = Arc::clone(&output_dir);
         let initial_cfg_clone = initial_cfg.clone();
@@ -78,6 +122,7 @@ pub fn run_serve(config_path: &Path, drafts: bool, bind: &str, port: u16) -> Res
         thread::spawn(move || {
             watch_loop(
                 config_path,
+                variant_owned,
                 drafts,
                 initial_cfg_clone,
                 version,
@@ -109,6 +154,7 @@ pub fn run_serve(config_path: &Path, drafts: bool, bind: &str, port: u16) -> Res
 
 fn watch_loop(
     config_path: PathBuf,
+    variant: Option<String>,
     drafts: bool,
     mut current_cfg: Config,
     version: Arc<AtomicU64>,
@@ -126,7 +172,7 @@ fn watch_loop(
             prev_state = next_state;
 
             if changed_needs_rebuild {
-                match build_site(&config_path, drafts) {
+                match build_site_for_serve(&config_path, variant.as_deref(), drafts) {
                     Ok((new_cfg, index)) => {
                         if let Ok(mut w) = output_dir_lock.write() {
                             *w = new_cfg.output_dir.clone();
@@ -136,8 +182,9 @@ fn watch_loop(
                         prev_state = snapshot_watched_files(&config_path, &current_cfg);
                         version.fetch_add(1, Ordering::SeqCst);
                         println!(
-                            "[{}] Change detected -> rebuilt {} EN and {} PT-BR post(s)",
+                            "[{}] Change detected -> rebuilt {} page(s), {} EN and {} PT-BR post(s)",
                             Local::now().format("%H:%M:%S"),
+                            index.en_pages.len() + index.pt_pages.len(),
                             index.en_posts.len(),
                             index.pt_posts.len()
                         );

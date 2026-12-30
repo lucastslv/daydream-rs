@@ -327,6 +327,63 @@ pub fn load_all_posts(content_dir: impl AsRef<Path>) -> Result<Vec<RawPost>> {
     Ok(posts)
 }
 
+pub fn create_post_skeleton(
+    content_dir: &Path,
+    lang: Lang,
+    slug: &str,
+    title: &str,
+    date_str: &str,
+) -> Result<PathBuf> {
+    let dir = content_dir.join(lang.dir_name());
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create directory '{}'", dir.display()))?;
+
+    let filename = format!("{}-{}.md", date_str, slug);
+    let path = dir.join(filename);
+    if path.exists() {
+        bail!("post file '{}' already exists", path.display());
+    }
+
+    let summary_placeholder = match lang {
+        Lang::En => "Short summary of the post.",
+        Lang::PtBr => "Breve resumo do artigo.",
+    };
+
+    let template = format!(
+        r#"+++
+title = "{title}"
+slug = "{slug}"
+date = "{date_str}"
+summary = "{summary_placeholder}"
+tags = []
+draft = false
++++
+
+Write your post here...
+"#
+    );
+
+    fs::write(&path, template)
+        .with_context(|| format!("failed to write post skeleton to '{}'", path.display()))?;
+
+    Ok(path)
+}
+
+pub fn humanize_slug(slug: &str) -> String {
+    let mut words: Vec<String> = slug
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .map(|w| w.to_string())
+        .collect();
+    if let Some(first) = words.first_mut() {
+        let mut chars = first.chars();
+        if let Some(c) = chars.next() {
+            *first = c.to_uppercase().collect::<String>() + chars.as_str();
+        }
+    }
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

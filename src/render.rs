@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use minijinja::{Environment, context};
 
 use crate::config::Config;
@@ -341,8 +341,15 @@ impl Renderer {
 
     pub fn write_site(&self, cfg: &Config, index: &SiteIndex, data: &toml::Table) -> Result<()> {
         let out_dir = &cfg.output_dir;
+
+        if out_dir.exists() && is_safe_output_dir_to_clean(cfg) {
+            clean_dir_contents(out_dir)?;
+        }
+
         fs::create_dir_all(out_dir)
             .with_context(|| format!("failed to create directory '{}'", out_dir.display()))?;
+
+        copy_static_dirs(cfg)?;
 
         if cfg.blog_enabled {
             let en_blog_dir = out_dir.join("blog");
@@ -413,6 +420,131 @@ impl Renderer {
 
         Ok(())
     }
+}
+
+fn normalize_abs_path(path: &Path) -> Option<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+
+    let mut cur = abs.clone();
+    let mut suffix = Vec::new();
+    while !cur.exists() {
+        let name = cur.file_name()?.to_os_string();
+        suffix.push(name);
+        if !cur.pop() {
+            break;
+        }
+    }
+
+    let mut resolved = fs::canonicalize(&cur).unwrap_or(cur);
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Some(resolved)
+}
+
+/// Returns true only when `cfg.output_dir` is strictly separate from the config
+/// directory and all configured source/static directories (never wiping `.` or `/`).
+pub fn is_safe_output_dir_to_clean(cfg: &Config) -> bool {
+    let Some(out_abs) = normalize_abs_path(&cfg.output_dir) else {
+        return false;
+    };
+
+    if out_abs.parent().is_none() {
+        return false;
+    }
+
+    let mut protected = vec![
+        cfg.config_dir.clone(),
+        cfg.content_dir.clone(),
+        cfg.resolved_pages_dir(),
+        cfg.data_dir.clone(),
+        cfg.templates_dir.clone(),
+    ];
+    protected.extend(cfg.all_static_dirs());
+
+    for src in protected {
+        let Some(src_abs) = normalize_abs_path(&src) else {
+            return false;
+        };
+        if out_abs == src_abs || src_abs.starts_with(&out_abs) {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn clean_dir_contents(dir: &Path) -> Result<()> {
+    let entries = fs::read_dir(dir)
+        .with_context(|| format!("failed to read output directory '{}'", dir.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            fs::remove_dir_all(&path)
+                .with_context(|| format!("failed to remove directory '{}'", path.display()))?;
+        } else {
+            fs::remove_file(&path)
+                .with_context(|| format!("failed to remove file '{}'", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn should_skip_static_entry(name: &str) -> bool {
+    name == ".git" || name == ".DS_Store" || name == "Thumbs.db" || name.ends_with('~')
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)
+        .with_context(|| format!("failed to create directory '{}'", dst.display()))?;
+
+    let mut entries: Vec<_> = fs::read_dir(src)
+        .with_context(|| format!("failed to read static directory '{}'", src.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("failed to iterate static directory '{}'", src.display()))?;
+    entries.sort_by_key(|e| e.path());
+
+    for entry in entries {
+        let src_path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if should_skip_static_entry(&name_str) {
+            continue;
+        }
+
+        let dst_path = dst.join(&file_name);
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if src_path.is_file() {
+            fs::copy(&src_path, &dst_path).with_context(|| {
+                format!(
+                    "failed to copy static file '{}' to '{}'",
+                    src_path.display(),
+                    dst_path.display()
+                )
+            })?;
+        }
+    }
+
+    Ok(())
+}
+
+fn copy_static_dirs(cfg: &Config) -> Result<()> {
+    for static_dir in cfg.all_static_dirs() {
+        if !static_dir.exists() {
+            bail!(
+                "configured static directory '{}' does not exist",
+                static_dir.display()
+            );
+        }
+        copy_dir_recursive(&static_dir, &cfg.output_dir)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -664,6 +796,106 @@ mod tests {
             .render(context! { label => "ok" })
             .unwrap();
         assert_eq!(rendered, r#"<div><span class="badge">ok</span></div>"#);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_write_site_copies_static_cleans_dist_and_respects_blog_enabled() {
+        let tmp = std::env::temp_dir().join(format!("daydream_test_static_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let shared = tmp.join("shared");
+        let variant_static = tmp.join("variants/workbench/static");
+        let templates = tmp.join("variants/workbench/templates");
+        let out_dir = tmp.join("dist/workbench");
+
+        fs::create_dir_all(shared.join("fonts")).unwrap();
+        fs::create_dir_all(variant_static.join("img/workbench")).unwrap();
+        fs::create_dir_all(&templates).unwrap();
+        fs::create_dir_all(&out_dir).unwrap();
+
+        fs::write(shared.join("fonts/font.woff2"), b"font-bytes").unwrap();
+        fs::write(shared.join("override.txt"), "from-shared").unwrap();
+        fs::write(variant_static.join("override.txt"), "from-variant").unwrap();
+        fs::write(variant_static.join("_redirects"), "/old /new 301\n").unwrap();
+        fs::write(variant_static.join("img/workbench/duck.webp"), b"duck").unwrap();
+        fs::write(out_dir.join("stale.html"), "should-be-cleaned").unwrap();
+        fs::write(
+            templates.join("home.html"),
+            r#"<a href="{{ variants.classic.base_url | safe }}/{{ url_path | safe }}">{{ variant }}</a>"#,
+        )
+        .unwrap();
+
+        let config_path = tmp.join("daydream.toml");
+        fs::write(
+            &config_path,
+            r#"
+            site_title = "Lucas"
+            author = "Lucas"
+            base_url = "https://lucastslv.com"
+            canonical_base_url = "https://lucastslv.com"
+            shared_static_dirs = ["shared"]
+
+            [variants.classic]
+            base_url = "https://lucastslv.com"
+            output_dir = "dist/classic"
+            blog_enabled = true
+
+            [variants.workbench]
+            base_url = "https://workbench.lucastslv.com"
+            templates_dir = "variants/workbench/templates"
+            static_dirs = ["variants/workbench/static"]
+            output_dir = "dist/workbench"
+            blog_enabled = false
+            "#,
+        )
+        .unwrap();
+
+        let base_cfg = Config::load(&config_path).unwrap();
+        assert!(!is_safe_output_dir_to_clean(&base_cfg));
+
+        let wb_cfg = base_cfg.resolve_variant("workbench").unwrap();
+        assert!(is_safe_output_dir_to_clean(&wb_cfg));
+
+        let raw_pages = vec![RawPage {
+            meta: PageFrontmatter {
+                title: "Home".to_string(),
+                output: Some("index.html".to_string()),
+                template: "home.html".to_string(),
+                description: None,
+                image: None,
+                og_type: None,
+                draft: false,
+                extra: toml::Table::new(),
+            },
+            output: "index.html".to_string(),
+            lang: Lang::En,
+            source_path: PathBuf::from("index.md"),
+            html_body: String::new(),
+        }];
+        let index = build_site_index_with_pages(vec![], raw_pages, false);
+        let renderer = Renderer::new(&wb_cfg.templates_dir).unwrap();
+        renderer
+            .write_site(&wb_cfg, &index, &toml::Table::new())
+            .unwrap();
+
+        assert!(!out_dir.join("stale.html").exists());
+        assert!(!out_dir.join("blog.html").exists());
+        assert!(out_dir.join("fonts/font.woff2").exists());
+        assert!(out_dir.join("img/workbench/duck.webp").exists());
+        assert_eq!(
+            fs::read_to_string(out_dir.join("_redirects")).unwrap(),
+            "/old /new 301\n"
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("override.txt")).unwrap(),
+            "from-variant"
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("index.html")).unwrap(),
+            r#"<a href="https://lucastslv.com/">workbench</a>"#
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

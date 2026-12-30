@@ -227,8 +227,16 @@ fn has_source_changes(
         }
     }
 
+    let pages_dir = cfg.resolved_pages_dir();
+    let static_dirs = cfg.all_static_dirs();
+
     changed_paths.iter().any(|p| {
-        *p == config_path || p.starts_with(&cfg.content_dir) || p.starts_with(&cfg.templates_dir)
+        *p == config_path
+            || p.starts_with(&cfg.content_dir)
+            || p.starts_with(&pages_dir)
+            || p.starts_with(&cfg.data_dir)
+            || p.starts_with(&cfg.templates_dir)
+            || static_dirs.iter().any(|sd| p.starts_with(sd))
     })
 }
 
@@ -242,9 +250,21 @@ fn snapshot_watched_files(config_path: &Path, cfg: &Config) -> HashMap<PathBuf, 
     }
 
     collect_dir_mtimes(&cfg.content_dir, &cfg.output_dir, true, &mut map);
+    let pages_dir = cfg.resolved_pages_dir();
+    if !pages_dir.starts_with(&cfg.content_dir) {
+        collect_dir_mtimes(&pages_dir, &cfg.output_dir, true, &mut map);
+    }
+    collect_dir_mtimes(&cfg.data_dir, &cfg.output_dir, true, &mut map);
     collect_dir_mtimes(&cfg.templates_dir, &cfg.output_dir, true, &mut map);
-    // Also watch static files (like style.css, index.html) in output_dir, excluding generated blog pages
-    collect_dir_mtimes(&cfg.output_dir, &cfg.output_dir, false, &mut map);
+    for static_dir in cfg.all_static_dirs() {
+        collect_dir_mtimes(&static_dir, &cfg.output_dir, true, &mut map);
+    }
+
+    // In legacy in-place mode (output_dir overlaps project sources, e.g. "."),
+    // also watch static files inside output_dir while skipping generated blog pages.
+    if !render::is_safe_output_dir_to_clean(cfg) {
+        collect_dir_mtimes(&cfg.output_dir, &cfg.output_dir, false, &mut map);
+    }
 
     map
 }

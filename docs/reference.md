@@ -171,7 +171,7 @@ Daydream is designed for non-interactive automation and AI coding agents:
 Example build command for Cloudflare Pages (or similar Linux `x86_64` CI runners) using a pinned release binary:
 
 ```bash
-DAYDREAM_VERSION="${DAYDREAM_VERSION:-v0.2.0}"
+DAYDREAM_VERSION="${DAYDREAM_VERSION:-v0.3.0}"
 curl -fsSL "https://github.com/lucastslv/daydream-rs/releases/download/${DAYDREAM_VERSION}/daydream-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C /tmp
 /tmp/daydream --version
 /tmp/daydream build --variant classic

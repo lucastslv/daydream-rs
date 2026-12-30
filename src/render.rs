@@ -7,7 +7,7 @@ use minijinja::{Environment, context};
 
 use crate::config::Config;
 use crate::content::Lang;
-use crate::site::{Post, SiteIndex};
+use crate::site::{Page, Post, SiteIndex};
 
 pub struct Renderer {
     env: Environment<'static>,
@@ -99,7 +99,13 @@ impl Renderer {
         self.env.get_template(name).is_ok()
     }
 
-    pub fn render_blog_index(&self, cfg: &Config, lang: Lang, posts: &[Post]) -> Result<String> {
+    pub fn render_blog_index(
+        &self,
+        cfg: &Config,
+        lang: Lang,
+        posts: &[Post],
+        data: &toml::Table,
+    ) -> Result<String> {
         let tmpl = self.env.get_template("blog_index.html")?;
         let is_pt = lang == Lang::PtBr;
 
@@ -136,7 +142,11 @@ impl Renderer {
         };
 
         let page_title = format!("Blog - {}", cfg.site_title);
-        let og_url = cfg.absolute_url(rel_path);
+        let url_path = Config::clean_url_path(rel_path);
+        let og_url = cfg.absolute_page_url(rel_path);
+        let canonical_url = cfg.canonical_url(rel_path);
+        let abs_hreflang_en = cfg.absolute_page_url("blog.html");
+        let abs_hreflang_pt = cfg.absolute_page_url("pt-br/blog.html");
         let og_image = cfg
             .default_og_image
             .as_deref()
@@ -152,6 +162,7 @@ impl Renderer {
             is_pt => is_pt,
             page_title => &page_title,
             site_title => &cfg.site_title,
+            author => &cfg.author,
             base_url => &cfg.base_url,
             subtitle_en => &cfg.subtitle_en,
             subtitle_pt => &cfg.subtitle_pt,
@@ -160,26 +171,36 @@ impl Renderer {
             og_title => &page_title,
             og_description => og_description,
             og_url => og_url,
+            canonical_url => canonical_url,
             og_locale => og_locale,
             og_image => og_image,
             twitter_card => twitter_card,
             root_prefix => root_prefix,
             lang_prefix => lang_prefix,
+            rel_path => rel_path,
+            url_path => url_path,
+            has_translation => true,
             language_switch_href => language_switch_href,
             hreflang_en => hreflang_en,
             hreflang_pt => hreflang_pt,
+            abs_hreflang_en => abs_hreflang_en,
+            abs_hreflang_pt => abs_hreflang_pt,
             posts => posts,
+            data => data,
         })?;
 
         Ok(html)
     }
 
-    pub fn render_post(&self, cfg: &Config, post: &Post) -> Result<String> {
+    pub fn render_post(&self, cfg: &Config, post: &Post, data: &toml::Table) -> Result<String> {
         let tmpl = self.env.get_template("post.html")?;
         let is_pt = post.lang == Lang::PtBr;
         let page_title = format!("{} - {}", post.meta.title, cfg.site_title);
         let og_locale = if is_pt { "pt_BR" } else { "en_US" };
-        let og_url = cfg.absolute_url(&post.rel_path);
+        let og_url = cfg.absolute_page_url(&post.rel_path);
+        let canonical_url = cfg.canonical_url(&post.rel_path);
+        let abs_hreflang_en = cfg.absolute_page_url(&post.en_rel_path);
+        let abs_hreflang_pt = cfg.absolute_page_url(&post.pt_rel_path);
         let og_image = post
             .meta
             .image
@@ -197,6 +218,7 @@ impl Renderer {
             is_pt => is_pt,
             page_title => &page_title,
             site_title => &cfg.site_title,
+            author => &cfg.author,
             base_url => &cfg.base_url,
             subtitle_en => &cfg.subtitle_en,
             subtitle_pt => &cfg.subtitle_pt,
@@ -205,21 +227,104 @@ impl Renderer {
             og_title => &post.meta.title,
             og_description => &post.meta.summary,
             og_url => og_url,
+            canonical_url => canonical_url,
             og_locale => og_locale,
             og_image => og_image,
             twitter_card => twitter_card,
             root_prefix => &post.root_prefix,
             lang_prefix => &post.lang_prefix,
+            rel_path => &post.rel_path,
+            url_path => &post.url_path,
+            has_translation => post.has_translation,
             language_switch_href => &post.language_switch_href,
             hreflang_en => &post.hreflang_en,
             hreflang_pt => &post.hreflang_pt,
+            abs_hreflang_en => abs_hreflang_en,
+            abs_hreflang_pt => abs_hreflang_pt,
             post => post,
+            data => data,
         })?;
 
         Ok(html)
     }
 
-    pub fn write_site(&self, cfg: &Config, index: &SiteIndex) -> Result<()> {
+    pub fn render_page(
+        &self,
+        cfg: &Config,
+        page: &Page,
+        posts: &[Post],
+        data: &toml::Table,
+    ) -> Result<String> {
+        let tmpl = self
+            .env
+            .get_template(&page.meta.template)
+            .with_context(|| {
+                format!(
+                    "template '{}' referenced by page '{}' not found",
+                    page.meta.template, page.rel_path
+                )
+            })?;
+        let is_pt = page.lang == Lang::PtBr;
+        let og_locale = if is_pt { "pt_BR" } else { "en_US" };
+        let og_type = page.meta.og_type.as_deref().unwrap_or("website");
+        let og_description = page.meta.description.as_deref().unwrap_or(if is_pt {
+            &cfg.subtitle_pt
+        } else {
+            &cfg.subtitle_en
+        });
+        let og_url = cfg.absolute_page_url(&page.rel_path);
+        let canonical_url = cfg.canonical_url(&page.rel_path);
+        let abs_hreflang_en = cfg.absolute_page_url(&page.en_rel_path);
+        let abs_hreflang_pt = cfg.absolute_page_url(&page.pt_rel_path);
+        let og_image = page
+            .meta
+            .image
+            .as_deref()
+            .or(cfg.default_og_image.as_deref())
+            .map(|img| cfg.absolute_url(img));
+        let twitter_card = if og_image.is_some() {
+            "summary_large_image"
+        } else {
+            "summary"
+        };
+
+        let html = tmpl.render(context! {
+            lang_code => page.lang.code(),
+            is_pt => is_pt,
+            page_title => &page.meta.title,
+            site_title => &cfg.site_title,
+            author => &cfg.author,
+            base_url => &cfg.base_url,
+            subtitle_en => &cfg.subtitle_en,
+            subtitle_pt => &cfg.subtitle_pt,
+            footer_text => &cfg.footer_text,
+            og_type => og_type,
+            og_title => &page.meta.title,
+            og_description => og_description,
+            og_url => og_url,
+            canonical_url => canonical_url,
+            og_locale => og_locale,
+            og_image => og_image,
+            twitter_card => twitter_card,
+            root_prefix => &page.root_prefix,
+            lang_prefix => &page.lang_prefix,
+            rel_path => &page.rel_path,
+            url_path => &page.url_path,
+            has_translation => page.has_translation,
+            language_switch_href => &page.language_switch_href,
+            hreflang_en => &page.hreflang_en,
+            hreflang_pt => &page.hreflang_pt,
+            abs_hreflang_en => abs_hreflang_en,
+            abs_hreflang_pt => abs_hreflang_pt,
+            page => page,
+            posts => posts,
+            data => data,
+        })?;
+
+        Ok(html)
+    }
+
+    pub fn write_site(&self, cfg: &Config, index: &SiteIndex, data: &toml::Table) -> Result<()> {
         let out_dir = &cfg.output_dir;
         let en_blog_dir = out_dir.join("blog");
         let pt_dir = out_dir.join("pt-br");
@@ -231,20 +336,20 @@ impl Renderer {
             .with_context(|| format!("failed to create directory '{}'", pt_blog_dir.display()))?;
 
         // 1. Render EN blog index -> blog.html
-        let en_index_html = self.render_blog_index(cfg, Lang::En, &index.en_posts)?;
+        let en_index_html = self.render_blog_index(cfg, Lang::En, &index.en_posts, data)?;
         let en_index_path = out_dir.join("blog.html");
         fs::write(&en_index_path, en_index_html)
             .with_context(|| format!("failed to write '{}'", en_index_path.display()))?;
 
         // 2. Render PT-BR blog index -> pt-br/blog.html
-        let pt_index_html = self.render_blog_index(cfg, Lang::PtBr, &index.pt_posts)?;
+        let pt_index_html = self.render_blog_index(cfg, Lang::PtBr, &index.pt_posts, data)?;
         let pt_index_path = pt_dir.join("blog.html");
         fs::write(&pt_index_path, pt_index_html)
             .with_context(|| format!("failed to write '{}'", pt_index_path.display()))?;
 
         // 3. Render EN posts -> blog/<slug>.html
         for post in &index.en_posts {
-            let html = self.render_post(cfg, post)?;
+            let html = self.render_post(cfg, post, data)?;
             let dest = out_dir.join(&post.rel_path);
             fs::write(&dest, html)
                 .with_context(|| format!("failed to write '{}'", dest.display()))?;
@@ -252,8 +357,34 @@ impl Renderer {
 
         // 4. Render PT-BR posts -> pt-br/blog/<slug>.html
         for post in &index.pt_posts {
-            let html = self.render_post(cfg, post)?;
+            let html = self.render_post(cfg, post, data)?;
             let dest = out_dir.join(&post.rel_path);
+            fs::write(&dest, html)
+                .with_context(|| format!("failed to write '{}'", dest.display()))?;
+        }
+
+        // 5. Render EN static pages
+        for page in &index.en_pages {
+            let html = self.render_page(cfg, page, &index.en_posts, data)?;
+            let dest = out_dir.join(&page.rel_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("failed to create directory '{}'", parent.display())
+                })?;
+            }
+            fs::write(&dest, html)
+                .with_context(|| format!("failed to write '{}'", dest.display()))?;
+        }
+
+        // 6. Render PT-BR static pages
+        for page in &index.pt_pages {
+            let html = self.render_page(cfg, page, &index.pt_posts, data)?;
+            let dest = out_dir.join(&page.rel_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("failed to create directory '{}'", parent.display())
+                })?;
+            }
             fs::write(&dest, html)
                 .with_context(|| format!("failed to write '{}'", dest.display()))?;
         }
@@ -265,8 +396,8 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::{Frontmatter, RawPost};
-    use crate::site::build_site_index;
+    use crate::content::{Frontmatter, PageFrontmatter, RawPage, RawPost};
+    use crate::site::{build_site_index, build_site_index_with_pages};
     use chrono::NaiveDate;
     use std::path::PathBuf;
 
@@ -276,11 +407,14 @@ mod tests {
             site_title: "Example Author".to_string(),
             author: "Example Author".to_string(),
             base_url: "https://example.com".to_string(),
+            canonical_base_url: None,
             subtitle_en: "Computer Science Blog".to_string(),
             subtitle_pt: "Blog de Ciência da Computação".to_string(),
             footer_text: "Quod erat demonstrandum.".to_string(),
             default_og_image: Some("img/default-og.png".to_string()),
             content_dir: PathBuf::from("content"),
+            pages_dir: None,
+            data_dir: PathBuf::from("data"),
             templates_dir: PathBuf::from("templates"),
             output_dir: PathBuf::from("dist"),
         };
@@ -320,9 +454,10 @@ mod tests {
         ];
 
         let index = build_site_index(raw_posts, false);
+        let empty_data = toml::Table::new();
 
         let en_index_html = renderer
-            .render_blog_index(&cfg, Lang::En, &index.en_posts)
+            .render_blog_index(&cfg, Lang::En, &index.en_posts, &empty_data)
             .unwrap();
         assert!(en_index_html.contains("Hello Rust"));
         assert!(en_index_html.contains("Example Author"));
@@ -336,8 +471,17 @@ mod tests {
         assert!(en_index_html.contains(
             r#"<meta property="og:image" content="https://example.com/img/default-og.png">"#
         ));
+        assert!(
+            en_index_html
+                .contains(r#"<link rel="canonical" href="https://example.com/blog.html">"#)
+        );
+        assert!(en_index_html.contains(
+            r#"<link rel="alternate" hreflang="pt-BR" href="https://example.com/pt-br/blog.html">"#
+        ));
 
-        let pt_post_html = renderer.render_post(&cfg, &index.pt_posts[0]).unwrap();
+        let pt_post_html = renderer
+            .render_post(&cfg, &index.pt_posts[0], &empty_data)
+            .unwrap();
         assert!(pt_post_html.contains("Olá Rust"));
         assert!(pt_post_html.contains("Blog de Ciência da Computação"));
         assert!(pt_post_html.contains(r#"href="../../style.css""#));
@@ -353,6 +497,102 @@ mod tests {
         assert!(
             pt_post_html.contains(r#"<meta name="twitter:card" content="summary_large_image">"#)
         );
+    }
+
+    #[test]
+    fn test_render_bilingual_pages_with_data_and_canonical() {
+        let tmp = std::env::temp_dir().join(format!("daydream_test_pages_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("home.html"),
+            r#"<html lang="{{ lang_code }}"><head><title>{{ page_title }}</title><link rel="canonical" href="{{ canonical_url | safe }}"><link rel="alternate" hreflang="en" href="{{ abs_hreflang_en | safe }}"><link rel="alternate" hreflang="pt-BR" href="{{ abs_hreflang_pt | safe }}"></head><body><a href="{{ language_switch_href | safe }}">lang</a><main>{{ page.html_body | safe }}</main><ul>{% for p in data.projects.items %}<li>{{ p.name }}</li>{% endfor %}</ul><span>{{ url_path | safe }}</span></body></html>"#,
+        )
+        .unwrap();
+
+        let cfg = Config {
+            site_title: "Example Author".to_string(),
+            author: "Example Author".to_string(),
+            base_url: "https://workbench.example.com".to_string(),
+            canonical_base_url: Some("https://example.com".to_string()),
+            subtitle_en: "EN sub".to_string(),
+            subtitle_pt: "PT sub".to_string(),
+            footer_text: "Footer".to_string(),
+            default_og_image: None,
+            content_dir: PathBuf::from("content"),
+            pages_dir: None,
+            data_dir: PathBuf::from("data"),
+            templates_dir: tmp.clone(),
+            output_dir: PathBuf::from("dist"),
+        };
+
+        let raw_pages = vec![
+            RawPage {
+                meta: PageFrontmatter {
+                    title: "Home EN".to_string(),
+                    output: Some("index.html".to_string()),
+                    template: "home.html".to_string(),
+                    description: Some("English home".to_string()),
+                    image: None,
+                    og_type: None,
+                    draft: false,
+                    extra: toml::Table::new(),
+                },
+                output: "index.html".to_string(),
+                lang: Lang::En,
+                source_path: PathBuf::from("index.md"),
+                html_body: "<p>About EN</p>".to_string(),
+            },
+            RawPage {
+                meta: PageFrontmatter {
+                    title: "Início PT".to_string(),
+                    output: Some("index.html".to_string()),
+                    template: "home.html".to_string(),
+                    description: Some("Casa PT".to_string()),
+                    image: None,
+                    og_type: None,
+                    draft: false,
+                    extra: toml::Table::new(),
+                },
+                output: "index.html".to_string(),
+                lang: Lang::PtBr,
+                source_path: PathBuf::from("pt-br/index.md"),
+                html_body: "<p>Sobre PT</p>".to_string(),
+            },
+        ];
+
+        let data: toml::Table = toml::from_str(
+            r#"
+            [projects]
+            items = [{ name = "Halta" }, { name = "Daydream" }]
+            "#,
+        )
+        .unwrap();
+
+        let index = build_site_index_with_pages(vec![], raw_pages, false);
+        let renderer = Renderer::new(&tmp).unwrap();
+
+        let en_html = renderer
+            .render_page(&cfg, &index.en_pages[0], &index.en_posts, &data)
+            .unwrap();
+        assert!(en_html.contains(r#"<link rel="canonical" href="https://example.com/">"#));
+        assert!(en_html.contains(
+            r#"<link rel="alternate" hreflang="en" href="https://workbench.example.com/">"#
+        ));
+        assert!(en_html.contains(
+            r#"<link rel="alternate" hreflang="pt-BR" href="https://workbench.example.com/pt-br/">"#
+        ));
+        assert!(en_html.contains(r#"<a href="pt-br/index.html">lang</a>"#));
+        assert!(en_html.contains("<li>Halta</li><li>Daydream</li>"));
+
+        let pt_html = renderer
+            .render_page(&cfg, &index.pt_pages[0], &index.pt_posts, &data)
+            .unwrap();
+        assert!(pt_html.contains(r#"<link rel="canonical" href="https://example.com/pt-br/">"#));
+        assert!(pt_html.contains(r#"<a href="../index.html">lang</a>"#));
+        assert!(pt_html.contains("<span>pt-br/</span>"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

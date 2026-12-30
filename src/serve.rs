@@ -36,9 +36,11 @@ const LIVE_RELOAD_SNIPPET: &str = r#"<script>
 pub fn build_site(config_path: &Path, drafts: bool) -> Result<(Config, site::SiteIndex)> {
     let cfg = Config::load(config_path)?;
     let raw_posts = content::load_all_posts(&cfg.content_dir)?;
-    let index = site::build_site_index(raw_posts, drafts);
+    let raw_pages = content::load_all_pages(cfg.resolved_pages_dir())?;
+    let data = content::load_data_dir(&cfg.data_dir)?;
+    let index = site::build_site_index_with_pages(raw_posts, raw_pages, drafts);
     let renderer = render::Renderer::new(&cfg.templates_dir)?;
-    renderer.write_site(&cfg, &index)?;
+    renderer.write_site(&cfg, &index, &data)?;
     Ok((cfg, index))
 }
 

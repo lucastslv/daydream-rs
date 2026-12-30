@@ -21,9 +21,14 @@
   <meta name="twitter:image" content="{{ og_image | safe }}">
   {% endif %}
   <link rel="stylesheet" href="{{ root_prefix | safe }}style.css">
-  <link rel="alternate" hreflang="en" href="{{ hreflang_en | safe }}">
-  <link rel="alternate" hreflang="pt-BR" href="{{ hreflang_pt | safe }}">
-  <link rel="alternate" hreflang="x-default" href="{{ hreflang_en | safe }}">
+  <link rel="canonical" href="{{ canonical_url | safe }}">
+  {% if has_translation %}
+  <link rel="alternate" hreflang="en" href="{{ abs_hreflang_en | safe }}">
+  <link rel="alternate" hreflang="pt-BR" href="{{ abs_hreflang_pt | safe }}">
+  <link rel="alternate" hreflang="x-default" href="{{ abs_hreflang_en | safe }}">
+  {% else %}
+  <link rel="alternate" hreflang="{{ lang_code }}" href="{{ og_url | safe }}">
+  {% endif %}
 </head>
 <body>
   <div id="container">

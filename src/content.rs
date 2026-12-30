@@ -60,6 +60,197 @@ pub struct RawPost {
     pub reading_time_min: usize,
 }
 
+fn default_page_template() -> String {
+    "page.html".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PageFrontmatter {
+    pub title: String,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default = "default_page_template")]
+    pub template: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub og_type: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub extra: toml::Table,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RawPage {
+    pub meta: PageFrontmatter,
+    /// Normalized output path relative to the language root (e.g. "index.html", "projects.html")
+    pub output: String,
+    pub lang: Lang,
+    pub source_path: PathBuf,
+    pub html_body: String,
+}
+
+fn normalize_output_path(raw: &str) -> String {
+    let mut s = raw.replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./").or_else(|| s.strip_prefix('/')) {
+        s = rest.to_string();
+    }
+    s
+}
+
+pub fn root_prefix_for_rel_path(rel_path: &str) -> String {
+    let depth = rel_path.matches('/').count();
+    "../".repeat(depth)
+}
+
+pub fn parse_page_str(
+    input: &str,
+    lang: Lang,
+    source_path: PathBuf,
+    default_output: &str,
+) -> Result<RawPage> {
+    let (fm_str, markdown_body) = split_frontmatter(input)
+        .with_context(|| format!("invalid frontmatter in '{}'", source_path.display()))?;
+
+    let mut meta: PageFrontmatter = toml::from_str(fm_str).with_context(|| {
+        format!(
+            "failed to parse TOML frontmatter in '{}'",
+            source_path.display()
+        )
+    })?;
+
+    let output = normalize_output_path(meta.output.as_deref().unwrap_or(default_output));
+    if output.is_empty() {
+        bail!("page '{}' has an empty output path", source_path.display());
+    }
+
+    let rel_path = match lang {
+        Lang::En => output.clone(),
+        Lang::PtBr => format!("pt-br/{}", output),
+    };
+    let root_prefix = root_prefix_for_rel_path(&rel_path);
+    let rendered = render_markdown(markdown_body, &root_prefix);
+    if meta.image.is_none() {
+        meta.image = rendered.first_image;
+    }
+
+    Ok(RawPage {
+        meta,
+        output,
+        lang,
+        source_path,
+        html_body: rendered.html,
+    })
+}
+
+fn collect_pages_recursive(
+    lang_root: &Path,
+    dir: &Path,
+    lang: Lang,
+    pages: &mut Vec<RawPage>,
+) -> Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .with_context(|| format!("failed to read pages directory '{}'", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("failed to iterate pages directory '{}'", dir.display()))?;
+    entries.sort_by_key(|e| e.path());
+
+    for entry in entries {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if name_str.starts_with('.') || name_str.ends_with('~') {
+            continue;
+        }
+
+        if path.is_dir() {
+            collect_pages_recursive(lang_root, &path, lang, pages)?;
+        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+            let rel = path.strip_prefix(lang_root).with_context(|| {
+                format!(
+                    "failed to compute relative page path for '{}'",
+                    path.display()
+                )
+            })?;
+            let default_output = rel
+                .with_extension("html")
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let raw = fs::read_to_string(&path)
+                .with_context(|| format!("failed to read page file '{}'", path.display()))?;
+            pages.push(parse_page_str(&raw, lang, path, &default_output)?);
+        }
+    }
+
+    Ok(())
+}
+
+pub fn load_all_pages(pages_dir: impl AsRef<Path>) -> Result<Vec<RawPage>> {
+    let pages_dir = pages_dir.as_ref();
+    let mut pages = Vec::new();
+    if !pages_dir.exists() {
+        return Ok(pages);
+    }
+
+    for lang in [Lang::En, Lang::PtBr] {
+        let lang_dir = pages_dir.join(lang.dir_name());
+        if !lang_dir.exists() {
+            continue;
+        }
+        collect_pages_recursive(&lang_dir, &lang_dir, lang, &mut pages)?;
+    }
+
+    Ok(pages)
+}
+
+fn load_data_recursive(dir: &Path) -> Result<toml::Table> {
+    let mut table = toml::Table::new();
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .with_context(|| format!("failed to read data directory '{}'", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("failed to iterate data directory '{}'", dir.display()))?;
+    entries.sort_by_key(|e| e.path());
+
+    for entry in entries {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if name_str.starts_with('.') || name_str.ends_with('~') {
+            continue;
+        }
+
+        if path.is_dir() {
+            let sub = load_data_recursive(&path)?;
+            table.insert(name_str.into_owned(), toml::Value::Table(sub));
+        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml") {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| anyhow::anyhow!("invalid data filename '{}'", path.display()))?;
+            let raw = fs::read_to_string(&path)
+                .with_context(|| format!("failed to read data file '{}'", path.display()))?;
+            let value: toml::Value = toml::from_str(&raw)
+                .with_context(|| format!("failed to parse TOML data file '{}'", path.display()))?;
+            table.insert(stem.to_string(), value);
+        }
+    }
+
+    Ok(table)
+}
+
+pub fn load_data_dir(data_dir: impl AsRef<Path>) -> Result<toml::Table> {
+    let data_dir = data_dir.as_ref();
+    if !data_dir.exists() {
+        return Ok(toml::Table::new());
+    }
+    load_data_recursive(data_dir)
+}
+
 pub fn split_frontmatter(input: &str) -> Result<(&str, &str)> {
     let trimmed = input.trim_start();
     let Some(rest) = trimmed.strip_prefix("+++") else {
@@ -166,5 +357,51 @@ Hello **world**!
             post.html_body
                 .contains("<p>Hello <strong>world</strong>!</p>")
         );
+    }
+
+    #[test]
+    fn test_parse_page_and_load_data_dir() {
+        let raw = r#"+++
+title = "About"
+template = "home.html"
+description = "About page."
+[extra]
+cta = "Check projects"
++++
+
+Hello from **About**!
+"#;
+        let page = parse_page_str(raw, Lang::En, PathBuf::from("index.md"), "index.html").unwrap();
+        assert_eq!(page.output, "index.html");
+        assert_eq!(page.meta.template, "home.html");
+        assert_eq!(
+            page.meta.extra.get("cta").and_then(|v| v.as_str()),
+            Some("Check projects")
+        );
+        assert!(page.html_body.contains("<strong>About</strong>"));
+
+        let tmp = std::env::temp_dir().join(format!("daydream_test_data_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("nested")).unwrap();
+        fs::write(tmp.join("site.toml"), r#"email = "a@b.com""#).unwrap();
+        fs::write(tmp.join("nested/nav.toml"), r#"items = ["Home", "Blog"]"#).unwrap();
+
+        let data = load_data_dir(&tmp).unwrap();
+        assert_eq!(
+            data.get("site")
+                .and_then(|v| v.get("email"))
+                .and_then(|v| v.as_str()),
+            Some("a@b.com")
+        );
+        assert_eq!(
+            data.get("nested")
+                .and_then(|v| v.get("nav"))
+                .and_then(|v| v.get("items"))
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
+            Some(2)
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

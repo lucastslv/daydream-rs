@@ -2,11 +2,38 @@
 site_title = "Your Name"
 author = "Your Name"
 base_url = "https://example.com"
+# Optional canonical domain shared by secondary variants for SEO <link rel="canonical">
+# canonical_base_url = "https://example.com"
 subtitle_en = "Personal Website & Blog"
 subtitle_pt = "Site Pessoal & Blog"
 footer_text = "Quod erat demonstrandum."
 # Optional fallback image for OpenGraph / Twitter cards (relative to site root or full https:// URL)
 # default_og_image = "img/og-default.png"
 content_dir = "content"
+# Optional directory for bilingual static pages (defaults to "<content_dir>/pages")
+# pages_dir = "content/pages"
+data_dir = "data"
 templates_dir = "templates"
 output_dir = "."
+
+# Optional multi-variant setup (e.g. different themes served on different subdomains):
+# default_variant = "classic"
+# shared_static_dirs = ["shared"]
+#
+# [variants.classic]
+# base_url = "https://example.com"
+# templates_dir = "variants/classic/templates"
+# static_dirs = ["variants/classic/static"]
+# output_dir = "dist/classic"
+# blog_enabled = true
+#
+# [variants.workbench]
+# base_url = "https://workbench.example.com"
+# templates_dir = "variants/workbench/templates"
+# static_dirs = ["variants/workbench/static"]
+# output_dir = "dist/workbench"
+# blog_enabled = false
+#
+# [variants.workbench.extra]
+# label_en = "Workbench"
+# label_pt = "Bancada"

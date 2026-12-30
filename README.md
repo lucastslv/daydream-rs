@@ -19,6 +19,26 @@
 
 ## Installation
 
+### Pre-built Binary (Linux `x86_64`, static `musl`)
+
+Download a pinned release from [GitHub Releases](https://github.com/lucastslv/daydream-rs/releases):
+
+```bash
+curl -fsSL "https://github.com/lucastslv/daydream-rs/releases/download/v0.2.0/daydream-x86_64-unknown-linux-musl.tar.gz" | tar -xz
+./daydream --version
+```
+
+Example Cloudflare Pages build command:
+
+```bash
+DAYDREAM_VERSION="${DAYDREAM_VERSION:-v0.2.0}"
+curl -fsSL "https://github.com/lucastslv/daydream-rs/releases/download/${DAYDREAM_VERSION}/daydream-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C /tmp
+/tmp/daydream --version
+/tmp/daydream build --variant classic
+```
+
+### From Source
+
 ```bash
 cargo install --path .
 ```

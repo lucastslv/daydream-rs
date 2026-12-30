@@ -10,6 +10,7 @@ use daydream_rs::{build, config, serve};
 #[derive(Debug, Parser)]
 #[command(
     name = "daydream",
+    version,
     about = "Minimalist bilingual SSG for simple-website"
 )]
 struct Cli {

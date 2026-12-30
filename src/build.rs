@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ pub fn build_target(cfg: &Config, drafts: bool) -> Result<SiteIndex> {
     };
     let raw_pages = content::load_all_pages(cfg.resolved_pages_dir())?;
     let data = content::load_data_dir(&cfg.data_dir)?;
-    let index = site::build_site_index_with_pages(raw_posts, raw_pages, drafts);
+    let index = site::build_site_index_with_pages(raw_posts, raw_pages, drafts)?;
     let renderer = Renderer::new(&cfg.templates_dir)?;
     write_site(&renderer, cfg, &index, &data)?;
     Ok(index)
@@ -55,6 +56,8 @@ pub fn write_site(
     index: &SiteIndex,
     data: &toml::Table,
 ) -> Result<()> {
+    validate_output_collisions(cfg, index)?;
+
     let out_dir = &cfg.output_dir;
 
     if out_dir.exists() && is_safe_output_dir_to_clean(cfg) {
@@ -98,6 +101,29 @@ pub fn write_site(
         for page in pages {
             let html = session.render_page(page, posts)?;
             write_html_file(&out_dir.join(&page.links.rel_path), &html)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_output_collisions(cfg: &Config, index: &SiteIndex) -> Result<()> {
+    let mut reserved: HashSet<&str> = HashSet::new();
+    if cfg.blog_enabled {
+        reserved.insert("blog.html");
+        reserved.insert("pt-br/blog.html");
+        for post in index.en_posts.iter().chain(index.pt_posts.iter()) {
+            reserved.insert(&post.links.rel_path);
+        }
+    }
+
+    for page in index.en_pages.iter().chain(index.pt_pages.iter()) {
+        if reserved.contains(page.links.rel_path.as_str()) {
+            bail!(
+                "output path collision: static page '{}' writes to '{}', which conflicts with generated blog output",
+                page.meta.title,
+                page.links.rel_path
+            );
         }
     }
 

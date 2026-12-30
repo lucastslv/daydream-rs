@@ -25,14 +25,14 @@ cargo install --path .
 ## Usage
 
 1. Copy [`daydream.example.toml`](daydream.example.toml) to `daydream.toml` in your site directory.
-2. Create a new bilingual post:
+2. Create a new bilingual post (created with `draft = true` by default; pass `--publish` for `draft = false`):
    ```bash
    daydream new my-first-post --title "My First Post"
    ```
 3. Build the site, or serve locally with LiveReload (`http://127.0.0.1:2005`):
    ```bash
    daydream build
-   daydream serve
+   daydream serve --drafts
    ```
 
 Run `daydream --help` for all options (`--drafts`, `--variant`, `--all`, `--port`, etc.).
@@ -63,7 +63,7 @@ draft = false
 
 Write your content here...
 
-![Figure 1: Visible caption below the image.](img/blog/chart.png "Accessible alt text")
+![Accessible alt text](img/blog/chart.png "Figure 1: Visible caption below the image.")
 ```
 
 Posts sharing the same `slug` across `en/` and `pt-br/` are linked automatically. Static pages under `content/pages/{en,pt-br}/` use the same `+++` format with `output` and `template`.

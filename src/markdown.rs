@@ -6,18 +6,20 @@ pub struct RenderedMarkdown {
     pub first_image: Option<String>,
 }
 
-struct ImageState<'a> {
+struct ImageState {
     dest_url: String,
     title: String,
-    inner_events: Vec<Event<'a>>,
     plain_text: String,
 }
 
-fn escape_html_attr(s: &str) -> String {
+fn escape_html_text(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-        .replace('"', "&quot;")
+}
+
+fn escape_html_attr(s: &str) -> String {
+    escape_html_text(s).replace('"', "&quot;")
 }
 
 fn resolve_image_url(url: &str, root_prefix: &str) -> String {
@@ -57,19 +59,11 @@ pub fn render_markdown(markdown_input: &str, root_prefix: &str) -> RenderedMarkd
                     }
                     let resolved_url = resolve_image_url(&finished.dest_url, root_prefix);
 
-                    let mut caption_html = String::new();
-                    html::push_html(&mut caption_html, finished.inner_events.into_iter());
-                    let caption_html = caption_html.trim();
+                    // Standard CommonMark order: ![alt text](url "Optional figcaption")
+                    let alt_text = finished.plain_text.trim();
+                    let caption_text = finished.title.trim();
 
-                    // Inverted order: ![figcaption](url "alt")
-                    // If "alt" (Markdown title) is omitted, fall back to the plain-text caption.
-                    let alt_text = if !finished.title.is_empty() {
-                        &finished.title
-                    } else {
-                        finished.plain_text.trim()
-                    };
-
-                    let figure_html = if caption_html.is_empty() {
+                    let figure_html = if caption_text.is_empty() {
                         format!(
                             r#"<figure class="post-figure"><img src="{}" alt="{}" loading="lazy"></figure>"#,
                             escape_html_attr(&resolved_url),
@@ -80,7 +74,7 @@ pub fn render_markdown(markdown_input: &str, root_prefix: &str) -> RenderedMarkd
                             r#"<figure class="post-figure"><img src="{}" alt="{}" loading="lazy"><figcaption>{}</figcaption></figure>"#,
                             escape_html_attr(&resolved_url),
                             escape_html_attr(alt_text),
-                            caption_html,
+                            escape_html_text(caption_text),
                         )
                     };
 
@@ -98,15 +92,11 @@ pub fn render_markdown(markdown_input: &str, root_prefix: &str) -> RenderedMarkd
                 }
                 Event::Text(ref t) | Event::Code(ref t) => {
                     state.plain_text.push_str(t);
-                    state.inner_events.push(event);
                 }
                 Event::SoftBreak | Event::HardBreak => {
                     state.plain_text.push(' ');
-                    state.inner_events.push(event);
                 }
-                other => {
-                    state.inner_events.push(other);
-                }
+                _ => {}
             }
             continue;
         }
@@ -118,7 +108,6 @@ pub fn render_markdown(markdown_input: &str, root_prefix: &str) -> RenderedMarkd
                 in_image = Some(ImageState {
                     dest_url: dest_url.into_string(),
                     title: title.into_string(),
-                    inner_events: Vec::new(),
                     plain_text: String::new(),
                 });
             }
@@ -155,8 +144,8 @@ mod tests {
     }
 
     #[test]
-    fn test_image_with_caption_and_alt_inverted_order() {
-        let md = r#"![Figura 1: Mesmo sem cache, o tempo caiu pela metade.](img/blog/meu-grafico.png "Gráfico de barras comparando o tempo de build em segundos")"#;
+    fn test_image_with_alt_and_caption() {
+        let md = r#"![Gráfico de barras comparando o tempo de build em segundos](img/blog/meu-grafico.png "Figura 1: Mesmo sem cache, o tempo caiu pela metade.")"#;
         let rendered_en = render_markdown(md, "../");
         assert_eq!(
             rendered_en.html.trim(),
@@ -173,7 +162,7 @@ mod tests {
 
     #[test]
     fn test_image_without_caption_only_alt() {
-        let md = r#"![](img/blog/setup.jpg "Foto da minha mesa")"#;
+        let md = r#"![Foto da minha mesa](img/blog/setup.jpg)"#;
         let rendered = render_markdown(md, "../");
         assert_eq!(
             rendered.html.trim(),
@@ -182,12 +171,12 @@ mod tests {
     }
 
     #[test]
-    fn test_image_with_caption_only_falls_back_alt() {
-        let md = r#"![Legenda com *ênfase*](https://example.com/pic.png)"#;
+    fn test_image_with_formatted_alt_and_escaped_caption() {
+        let md = r#"![Diagrama com *ênfase* e `code`](https://example.com/pic.png "Figura 2: A < B & C")"#;
         let rendered = render_markdown(md, "../");
         assert_eq!(
             rendered.html.trim(),
-            r#"<figure class="post-figure"><img src="https://example.com/pic.png" alt="Legenda com ênfase" loading="lazy"><figcaption>Legenda com <em>ênfase</em></figcaption></figure>"#
+            r#"<figure class="post-figure"><img src="https://example.com/pic.png" alt="Diagrama com ênfase e code" loading="lazy"><figcaption>Figura 2: A &lt; B &amp; C</figcaption></figure>"#
         );
     }
 }

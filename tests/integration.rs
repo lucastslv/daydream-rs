@@ -69,7 +69,7 @@ fn test_render_index_and_post() {
         },
     ];
 
-    let index = build_site_index(raw_posts, false);
+    let index = build_site_index(raw_posts, false).unwrap();
     let empty_data = toml::Table::new();
 
     let en_index_html = renderer
@@ -190,7 +190,7 @@ fn test_render_bilingual_pages_with_data_and_canonical() {
     )
     .unwrap();
 
-    let index = build_site_index_with_pages(vec![], raw_pages, false);
+    let index = build_site_index_with_pages(vec![], raw_pages, false).unwrap();
     let renderer = Renderer::new(&tmp).unwrap();
 
     let en_html = renderer
@@ -294,7 +294,7 @@ fn test_write_site_copies_static_cleans_dist_and_respects_blog_enabled() {
         source_path: PathBuf::from("index.md"),
         html_body: String::new(),
     }];
-    let index = build_site_index_with_pages(vec![], raw_pages, false);
+    let index = build_site_index_with_pages(vec![], raw_pages, false).unwrap();
     let renderer = Renderer::new(&wb_cfg.templates_dir).unwrap();
     write_site(&renderer, &wb_cfg, &index, &toml::Table::new()).unwrap();
 
@@ -379,6 +379,76 @@ Olá **mundo**!
     let post_html = fs::read_to_string(out.join("blog/hello.html")).unwrap();
     assert!(post_html.contains("<strong>world</strong>"));
     assert!(post_html.contains("../pt-br/blog/hello.html"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_write_site_rejects_page_colliding_with_blog_when_enabled() {
+    let tmp = std::env::temp_dir().join(format!(
+        "daydream_test_blog_collision_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+
+    let templates = tmp.join("templates");
+    let out_dir = tmp.join("dist");
+    fs::create_dir_all(&templates).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(
+        templates.join("page.html"),
+        r#"<p>{{ page.meta.title }}</p>"#,
+    )
+    .unwrap();
+    fs::write(out_dir.join("keep.txt"), "existing").unwrap();
+
+    let cfg = Config {
+        site_title: "Collision Test".to_string(),
+        author: "Tester".to_string(),
+        base_url: "https://example.com".to_string(),
+        canonical_base_url: None,
+        subtitle_en: "EN".to_string(),
+        subtitle_pt: "PT".to_string(),
+        footer_text: "Footer".to_string(),
+        default_og_image: None,
+        content_dir: tmp.join("content"),
+        pages_dir: None,
+        data_dir: tmp.join("data"),
+        templates_dir: templates.clone(),
+        output_dir: out_dir.clone(),
+        blog_enabled: true,
+        default_variant: None,
+        shared_static_dirs: vec![],
+        static_dirs: vec![],
+        extra: toml::Table::new(),
+        variants: BTreeMap::new(),
+        active_variant: None,
+        config_dir: tmp.clone(),
+    };
+
+    let raw_pages = vec![RawPage {
+        meta: PageFrontmatter {
+            title: "Custom Blog".to_string(),
+            output: Some("blog.html".to_string()),
+            template: "page.html".to_string(),
+            description: None,
+            image: None,
+            og_type: None,
+            draft: false,
+            extra: toml::Table::new(),
+        },
+        output: "blog.html".to_string(),
+        lang: Lang::En,
+        source_path: PathBuf::from("blog.md"),
+        html_body: String::new(),
+    }];
+
+    let index = build_site_index_with_pages(vec![], raw_pages, false).unwrap();
+    let renderer = Renderer::new(&templates).unwrap();
+    let err = write_site(&renderer, &cfg, &index, &toml::Table::new()).unwrap_err();
+    assert!(err.to_string().contains("output path collision"));
+    // Existing output directory should remain untouched on validation failure
+    assert!(out_dir.join("keep.txt").exists());
 
     let _ = fs::remove_dir_all(&tmp);
 }

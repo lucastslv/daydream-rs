@@ -1,5 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
+use anyhow::{Result, bail};
 use chrono::{Datelike, NaiveDate};
 use serde::Serialize;
 
@@ -178,7 +180,7 @@ pub fn format_date(date: NaiveDate, lang: Lang) -> String {
     }
 }
 
-pub fn build_site_index(raw_posts: Vec<RawPost>, include_drafts: bool) -> SiteIndex {
+pub fn build_site_index(raw_posts: Vec<RawPost>, include_drafts: bool) -> Result<SiteIndex> {
     build_site_index_with_pages(raw_posts, Vec::new(), include_drafts)
 }
 
@@ -186,19 +188,33 @@ pub fn build_site_index_with_pages(
     raw_posts: Vec<RawPost>,
     raw_pages: Vec<RawPage>,
     include_drafts: bool,
-) -> SiteIndex {
-    let (en_posts, pt_posts) = build_posts(raw_posts, include_drafts);
-    let (en_pages, pt_pages) = build_pages(raw_pages, include_drafts);
+) -> Result<SiteIndex> {
+    let (en_posts, pt_posts) = build_posts(raw_posts, include_drafts)?;
+    let (en_pages, pt_pages) = build_pages(raw_pages, include_drafts)?;
 
-    SiteIndex {
+    Ok(SiteIndex {
         en_posts,
         pt_posts,
         en_pages,
         pt_pages,
-    }
+    })
 }
 
-fn build_posts(raw_posts: Vec<RawPost>, include_drafts: bool) -> (Vec<Post>, Vec<Post>) {
+fn build_posts(raw_posts: Vec<RawPost>, include_drafts: bool) -> Result<(Vec<Post>, Vec<Post>)> {
+    let mut seen_slugs: HashMap<(Lang, String), PathBuf> = HashMap::new();
+    for raw in &raw_posts {
+        let key = (raw.lang, raw.meta.slug.clone());
+        if let Some(prev) = seen_slugs.insert(key, raw.source_path.clone()) {
+            bail!(
+                "duplicate post slug '{}' for language '{}' (found in '{}' and '{}')",
+                raw.meta.slug,
+                raw.lang.dir_name(),
+                prev.display(),
+                raw.source_path.display()
+            );
+        }
+    }
+
     let filtered: Vec<RawPost> = raw_posts
         .into_iter()
         .filter(|p| include_drafts || !p.meta.draft)
@@ -258,10 +274,24 @@ fn build_posts(raw_posts: Vec<RawPost>, include_drafts: bool) -> (Vec<Post>, Vec
     en_posts.sort_by(cmp_posts);
     pt_posts.sort_by(cmp_posts);
 
-    (en_posts, pt_posts)
+    Ok((en_posts, pt_posts))
 }
 
-fn build_pages(raw_pages: Vec<RawPage>, include_drafts: bool) -> (Vec<Page>, Vec<Page>) {
+fn build_pages(raw_pages: Vec<RawPage>, include_drafts: bool) -> Result<(Vec<Page>, Vec<Page>)> {
+    let mut seen_outputs: HashMap<(Lang, String), PathBuf> = HashMap::new();
+    for raw in &raw_pages {
+        let key = (raw.lang, raw.output.clone());
+        if let Some(prev) = seen_outputs.insert(key, raw.source_path.clone()) {
+            bail!(
+                "duplicate page output '{}' for language '{}' (found in '{}' and '{}')",
+                raw.output,
+                raw.lang.dir_name(),
+                prev.display(),
+                raw.source_path.display()
+            );
+        }
+    }
+
     let filtered: Vec<RawPage> = raw_pages
         .into_iter()
         .filter(|p| include_drafts || !p.meta.draft)
@@ -307,7 +337,7 @@ fn build_pages(raw_pages: Vec<RawPage>, include_drafts: bool) -> (Vec<Page>, Vec
     en_pages.sort_by(|a, b| a.output.cmp(&b.output));
     pt_pages.sort_by(|a, b| a.output.cmp(&b.output));
 
-    (en_pages, pt_pages)
+    Ok((en_pages, pt_pages))
 }
 
 #[cfg(test)]
@@ -342,7 +372,7 @@ mod tests {
             sample_raw_post("secret", "2026-12-01", Lang::En, true),
         ];
 
-        let index = build_site_index(posts, false);
+        let index = build_site_index(posts, false).unwrap();
         assert_eq!(index.en_posts.len(), 2);
         assert_eq!(index.pt_posts.len(), 1);
 
@@ -381,5 +411,40 @@ mod tests {
         assert_eq!(pt.lang_prefix, "");
         assert_eq!(pt.language_switch_href, "../blog.html");
         assert_eq!(pt.hreflang_pt, "blog.html");
+    }
+
+    #[test]
+    fn test_duplicate_post_slug_and_page_output_fail() {
+        let dup_posts = vec![
+            sample_raw_post("same-slug", "2026-01-10", Lang::En, false),
+            sample_raw_post("same-slug", "2026-02-10", Lang::En, true),
+        ];
+        let err = build_site_index(dup_posts, false).unwrap_err();
+        assert!(err.to_string().contains("duplicate post slug 'same-slug'"));
+
+        let page_a = RawPage {
+            meta: PageFrontmatter {
+                title: "A".to_string(),
+                output: Some("about.html".to_string()),
+                template: "page.html".to_string(),
+                description: None,
+                image: None,
+                og_type: None,
+                draft: false,
+                extra: toml::Table::new(),
+            },
+            output: "about.html".to_string(),
+            lang: Lang::En,
+            source_path: PathBuf::from("a.md"),
+            html_body: String::new(),
+        };
+        let mut page_b = page_a.clone();
+        page_b.source_path = PathBuf::from("b.md");
+
+        let err = build_site_index_with_pages(vec![], vec![page_a, page_b], false).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("duplicate page output 'about.html'")
+        );
     }
 }

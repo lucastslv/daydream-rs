@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use minijinja::Environment;
+use minijinja::{Environment, UndefinedBehavior};
 use serde::Serialize;
 
 use crate::config::{Config, VariantInfo};
@@ -139,6 +139,7 @@ impl Renderer {
     pub fn new(templates_dir: impl AsRef<Path>) -> Result<Self> {
         let templates_dir = templates_dir.as_ref();
         let mut env = Environment::new();
+        env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
         let mut loaded = HashSet::new();
 
         if templates_dir.exists() {
@@ -374,6 +375,43 @@ mod tests {
             .render(context! { label => "ok" })
             .unwrap();
         assert_eq!(rendered, r#"<div><span class="badge">ok</span></div>"#);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_undefined_template_variable_errors_but_optional_if_allowed() {
+        let tmp = std::env::temp_dir().join(format!(
+            "daydream_test_templates_strict_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("typo.html"), r#"<p>{{ missing_var }}</p>"#).unwrap();
+        fs::write(
+            tmp.join("optional.html"),
+            r#"{% if extra.cta %}<p>{{ extra.cta }}</p>{% else %}<p>none</p>{% endif %}"#,
+        )
+        .unwrap();
+
+        let renderer = Renderer::new(&tmp).unwrap();
+
+        assert!(
+            renderer
+                .env
+                .get_template("typo.html")
+                .unwrap()
+                .render(context! {})
+                .is_err()
+        );
+
+        let rendered = renderer
+            .env
+            .get_template("optional.html")
+            .unwrap()
+            .render(context! { extra => context! {} })
+            .unwrap();
+        assert_eq!(rendered, "<p>none</p>");
 
         let _ = fs::remove_dir_all(&tmp);
     }

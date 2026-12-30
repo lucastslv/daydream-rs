@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct VariantConfig {
     #[serde(default)]
     pub base_url: Option<String>,
@@ -40,6 +41,7 @@ pub struct VariantInfo {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub site_title: String,
     pub author: String,
@@ -443,5 +445,26 @@ mod tests {
         assert!(!infos["workbench"].blog_enabled);
 
         assert!(cfg.resolve_variant("unknown").is_err());
+    }
+
+    #[test]
+    fn test_reject_unknown_config_and_variant_fields() {
+        let bad_top_level = r#"
+            site_title = "Example Site"
+            author = "Jane Doe"
+            base_url = "https://example.com"
+            template_dir = "templates"
+        "#;
+        assert!(toml::from_str::<Config>(bad_top_level).is_err());
+
+        let bad_variant = r#"
+            site_title = "Example Site"
+            author = "Jane Doe"
+            base_url = "https://example.com"
+
+            [variants.classic]
+            template_dir = "variants/classic/templates"
+        "#;
+        assert!(toml::from_str::<Config>(bad_variant).is_err());
     }
 }

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
@@ -38,6 +38,7 @@ impl Lang {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Frontmatter {
     pub title: String,
     pub slug: String,
@@ -65,6 +66,7 @@ fn default_page_template() -> String {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PageFrontmatter {
     pub title: String,
     #[serde(default)]
@@ -93,12 +95,74 @@ pub struct RawPage {
     pub html_body: String,
 }
 
-fn normalize_output_path(raw: &str) -> String {
-    let mut s = raw.replace('\\', "/");
-    while let Some(rest) = s.strip_prefix("./").or_else(|| s.strip_prefix('/')) {
-        s = rest.to_string();
+pub fn validate_slug(slug: &str) -> Result<()> {
+    let trimmed = slug.trim();
+    if trimmed.is_empty() || trimmed != slug {
+        bail!(
+            "invalid post slug '{}': slug must be non-empty without leading or trailing whitespace",
+            slug
+        );
     }
-    s
+    if slug.contains('/') || slug.contains('\\') || slug.chars().any(|c| c.is_control()) {
+        bail!(
+            "invalid post slug '{}': slug must be a single path segment without slashes or control characters",
+            slug
+        );
+    }
+    let mut components = Path::new(slug).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => bail!(
+            "invalid post slug '{}': slug must be a single normal path segment",
+            slug
+        ),
+    }
+}
+
+fn normalize_and_validate_output_path(raw: &str) -> Result<String> {
+    let normalized = raw.replace('\\', "/");
+    let mut trimmed = normalized.as_str();
+    while let Some(rest) = trimmed
+        .strip_prefix("./")
+        .or_else(|| trimmed.strip_prefix('/'))
+    {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() || trimmed.ends_with('/') {
+        bail!(
+            "invalid page output path '{}': must be a relative file path",
+            raw
+        );
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        bail!(
+            "invalid page output path '{}': contains control characters",
+            raw
+        );
+    }
+
+    let mut segments = Vec::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(part) => segments.push(part.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                bail!(
+                    "invalid page output path '{}': path traversal and absolute prefixes are not allowed",
+                    raw
+                );
+            }
+        }
+    }
+
+    if segments.is_empty() {
+        bail!(
+            "invalid page output path '{}': must be a relative file path",
+            raw
+        );
+    }
+
+    Ok(segments.join("/"))
 }
 
 pub fn root_prefix_for_rel_path(rel_path: &str) -> String {
@@ -122,10 +186,9 @@ pub fn parse_page_str(
         )
     })?;
 
-    let output = normalize_output_path(meta.output.as_deref().unwrap_or(default_output));
-    if output.is_empty() {
-        bail!("page '{}' has an empty output path", source_path.display());
-    }
+    let output =
+        normalize_and_validate_output_path(meta.output.as_deref().unwrap_or(default_output))
+            .with_context(|| format!("invalid output path in page '{}'", source_path.display()))?;
 
     let rel_path = match lang {
         Lang::En => output.clone(),
@@ -225,13 +288,28 @@ fn load_data_recursive(dir: &Path) -> Result<toml::Table> {
         }
 
         if path.is_dir() {
+            let key = name_str.into_owned();
+            if table.contains_key(&key) {
+                bail!(
+                    "duplicate data key '{}' in '{}' (colliding file and directory)",
+                    key,
+                    dir.display()
+                );
+            }
             let sub = load_data_recursive(&path)?;
-            table.insert(name_str.into_owned(), toml::Value::Table(sub));
+            table.insert(key, toml::Value::Table(sub));
         } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml") {
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| anyhow::anyhow!("invalid data filename '{}'", path.display()))?;
+            if table.contains_key(stem) {
+                bail!(
+                    "duplicate data key '{}' in '{}' (colliding file and directory)",
+                    stem,
+                    dir.display()
+                );
+            }
             let raw = fs::read_to_string(&path)
                 .with_context(|| format!("failed to read data file '{}'", path.display()))?;
             let value: toml::Value = toml::from_str(&raw)
@@ -280,6 +358,9 @@ pub fn parse_post_str(input: &str, lang: Lang, source_path: PathBuf) -> Result<R
         )
     })?;
 
+    validate_slug(&meta.slug)
+        .with_context(|| format!("invalid slug in post '{}'", source_path.display()))?;
+
     let rendered = render_markdown(markdown_body, lang.post_root_prefix());
     if meta.image.is_none() {
         meta.image = rendered.first_image;
@@ -310,12 +391,18 @@ pub fn load_all_posts(content_dir: impl AsRef<Path>) -> Result<Vec<RawPost>> {
         if !lang_dir.exists() {
             continue;
         }
-        let entries = fs::read_dir(&lang_dir).with_context(|| {
-            format!("failed to read content directory '{}'", lang_dir.display())
-        })?;
+        let mut entries: Vec<_> = fs::read_dir(&lang_dir)
+            .with_context(|| format!("failed to read content directory '{}'", lang_dir.display()))?
+            .collect::<std::io::Result<Vec<_>>>()
+            .with_context(|| {
+                format!(
+                    "failed to iterate content directory '{}'",
+                    lang_dir.display()
+                )
+            })?;
+        entries.sort_by_key(|e| e.path());
 
         for entry in entries {
-            let entry = entry?;
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
                 let post = load_post_file(&path, lang)?;
@@ -333,7 +420,10 @@ pub fn create_post_skeleton(
     slug: &str,
     title: &str,
     date_str: &str,
+    draft: bool,
 ) -> Result<PathBuf> {
+    validate_slug(slug)?;
+
     let dir = content_dir.join(lang.dir_name());
     fs::create_dir_all(&dir)
         .with_context(|| format!("failed to create directory '{}'", dir.display()))?;
@@ -349,14 +439,19 @@ pub fn create_post_skeleton(
         Lang::PtBr => "Breve resumo do artigo.",
     };
 
+    let title_toml = toml::Value::String(title.to_string());
+    let slug_toml = toml::Value::String(slug.to_string());
+    let date_toml = toml::Value::String(date_str.to_string());
+    let summary_toml = toml::Value::String(summary_placeholder.to_string());
+
     let template = format!(
         r#"+++
-title = "{title}"
-slug = "{slug}"
-date = "{date_str}"
-summary = "{summary_placeholder}"
+title = {title_toml}
+slug = {slug_toml}
+date = {date_toml}
+summary = {summary_toml}
 tags = []
-draft = false
+draft = {draft}
 +++
 
 Write your post here...
@@ -458,6 +553,107 @@ Hello from **About**!
                 .map(|a| a.len()),
             Some(2)
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_reject_unknown_frontmatter_and_unsafe_paths() {
+        let bad_post_field = r#"+++
+title = "Hello"
+slug = "hello"
+date = "2026-11-12"
+summary = "Short"
+description = "typo field"
++++
+Body
+"#;
+        assert!(parse_post_str(bad_post_field, Lang::En, PathBuf::from("bad.md")).is_err());
+
+        let bad_post_slug = r#"+++
+title = "Hello"
+slug = "../escape"
+date = "2026-11-12"
+summary = "Short"
++++
+Body
+"#;
+        assert!(parse_post_str(bad_post_slug, Lang::En, PathBuf::from("bad.md")).is_err());
+
+        let bad_page_field = r#"+++
+title = "About"
+summary = "typo field"
++++
+Body
+"#;
+        assert!(
+            parse_page_str(
+                bad_page_field,
+                Lang::En,
+                PathBuf::from("about.md"),
+                "about.html"
+            )
+            .is_err()
+        );
+
+        let bad_page_output = r#"+++
+title = "About"
+output = "../escape.html"
++++
+Body
+"#;
+        assert!(
+            parse_page_str(
+                bad_page_output,
+                Lang::En,
+                PathBuf::from("about.md"),
+                "about.html"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_load_data_dir_rejects_file_and_dir_collision() {
+        let tmp = std::env::temp_dir().join(format!(
+            "daydream_test_data_collision_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("projects")).unwrap();
+        fs::write(tmp.join("projects/list.toml"), r#"items = []"#).unwrap();
+        fs::write(tmp.join("projects.toml"), r#"title = "Projects""#).unwrap();
+
+        let err = load_data_dir(&tmp).unwrap_err();
+        assert!(err.to_string().contains("duplicate data key 'projects'"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_create_post_skeleton_escapes_toml_and_respects_draft() {
+        let tmp =
+            std::env::temp_dir().join(format!("daydream_test_skeleton_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert!(
+            create_post_skeleton(&tmp, Lang::En, "../evil", "Title", "2026-11-12", true).is_err()
+        );
+
+        let created = create_post_skeleton(
+            &tmp,
+            Lang::En,
+            "quoted-post",
+            r#"Using "Daydream" \ Rust"#,
+            "2026-11-12",
+            true,
+        )
+        .unwrap();
+
+        let parsed = load_post_file(&created, Lang::En).unwrap();
+        assert_eq!(parsed.meta.title, r#"Using "Daydream" \ Rust"#);
+        assert_eq!(parsed.meta.slug, "quoted-post");
+        assert!(parsed.meta.draft);
 
         let _ = fs::remove_dir_all(&tmp);
     }

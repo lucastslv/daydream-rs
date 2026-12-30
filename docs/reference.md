@@ -14,7 +14,7 @@ Omitting a subcommand runs `daydream build`.
 | --- | --- | --- |
 | `build` | `--drafts`, `-v/--variant <NAME>`, `--all` | Render the site (or a single variant) into `output_dir`. |
 | `serve` | `--drafts`, `-v/--variant <NAME>`, `-p/--port <2005>`, `-b/--bind <127.0.0.1>` | Local HTTP server with auto-rebuild and LiveReload. |
-| `new <slug>` | `-t/--title <TITLE>`, `-l/--lang <en\|pt-br\|both>` | Create Markdown post skeleton(s) in `content_dir`. |
+| `new <slug>` | `-t/--title <TITLE>`, `-l/--lang <en\|pt-br\|both>`, `--publish` | Create Markdown post skeleton(s) in `content_dir` (`draft = true` by default). |
 
 ## Configuration (`daydream.toml`)
 
@@ -75,7 +75,7 @@ Frontmatter is delimited by `+++` (TOML):
 Images with a title attribute render as `<figure>` with `<figcaption>`:
 
 ```markdown
-![Figure 1: Visible caption.](img/blog/chart.png "Accessible alt text")
+![Accessible alt text](img/blog/chart.png "Figure 1: Visible caption.")
 ```
 
 ### Static Pages (`content/pages/{en,pt-br}/*.md`)

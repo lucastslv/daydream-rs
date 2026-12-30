@@ -11,7 +11,7 @@ use daydream_rs::{build, config, serve};
 #[command(
     name = "daydream",
     version,
-    about = "Minimalist bilingual SSG for simple-website"
+    about = "A minimalist bilingual static site and blog generator"
 )]
 struct Cli {
     /// Path to daydream.toml configuration file
@@ -68,6 +68,9 @@ enum Command {
         /// Target language(s) to create
         #[arg(short, long, value_enum, default_value_t = NewLang::Both)]
         lang: NewLang,
+        /// Create the post as published (draft = false) instead of a draft
+        #[arg(long)]
+        publish: bool,
     },
 }
 
@@ -121,7 +124,12 @@ fn main() -> Result<()> {
         } => {
             serve::run_serve(&cli.config, variant.as_deref(), drafts, &bind, port)?;
         }
-        Command::New { slug, title, lang } => {
+        Command::New {
+            slug,
+            title,
+            lang,
+            publish,
+        } => {
             let cfg = config::Config::load(&cli.config)?;
             let date_str = Local::now().format("%Y-%m-%d").to_string();
             let title = title.unwrap_or_else(|| humanize_slug(&slug));
@@ -133,7 +141,8 @@ fn main() -> Result<()> {
             };
 
             for &l in langs {
-                let created = create_post_skeleton(&cfg.content_dir, l, &slug, &title, &date_str)?;
+                let created =
+                    create_post_skeleton(&cfg.content_dir, l, &slug, &title, &date_str, !publish)?;
                 println!("Created {}", created.display());
             }
         }
